@@ -109,7 +109,9 @@ def current_fact(
     current. Read-only and idempotent. Returns the fact record {id,
     subject, predicate, object, valid_from, valid_to, recorded_at,
     source_agent, confidence, currently_valid}, or null when no standing
-    fact exists for that pair.
+    fact exists for that pair. Example: current_fact("project-x",
+    "deadline") returns the standing deadline fact, or null if none was
+    ever recorded.
     """
     return m.current_fact(subject, predicate)
 
@@ -242,8 +244,10 @@ def record_outcome(
     Use when reality has answered a recorded decision — it worked, it
     failed, it cost more than expected — so the decision chain carries
     its consequence, not just its intent. Appends one outcome item;
-    a decision can accumulate several. Fails with an error if
-    decision_id does not exist. Returns {ok: true}.
+    a decision can accumulate several. Not idempotent: calling twice
+    appends two outcomes. Fails with an error if decision_id does not
+    exist. Returns {ok: true}. Example: record_outcome(7, "shipped on
+    time, zero regressions") closes the loop on decision 7.
     """
     m.record_outcome(decision_id, outcome, recorded_by=agent)
     return {"ok": True}
@@ -284,7 +288,11 @@ def recall(
     surfaced as standing knowledge, and if the query touches an open
     conflict the result says so. Read-only and idempotent. Returns
     {query, text_hits, facts, decisions} plus a conflicts list when a
-    matched topic is disputed.
+    matched topic is disputed. Hits are ordered by keyword relevance;
+    there is no pagination, so a very broad query returns many hits —
+    narrow the terms instead. When nothing matches, every list is
+    empty and no error is raised. Example: recall("exam deadline")
+    returns facts and decisions whose text mentions the exam deadline.
     """
     return m.recall(query)
 
@@ -299,7 +307,9 @@ def open_conflicts() -> dict:
     the list to the owner when they are ready to rule. Read-only and
     idempotent. Returns {conflicts: [{id, subject, predicate, detail,
     created_at}]}, oldest first; empty when nothing is disputed.
-    Rulings are applied with resolve_conflict.
+    Rulings are applied with resolve_conflict. Example result:
+    {conflicts: [{id: 3, subject: "project-x", predicate: "deadline",
+    detail: "...", created_at: "..."}]}.
     """
     return {"conflicts": m.open_conflicts()}
 
@@ -339,7 +349,8 @@ def memory_stats() -> dict:
     Returns exact counts: {entities, facts_total, facts_current,
     facts_pending, decisions, episodes, open_conflicts} — facts_pending
     are challenger values awaiting the owner's ruling, and episodes are
-    the raw provenance records behind facts and decisions.
+    the raw provenance records behind facts and decisions. Example
+    result on a fresh store: every count is 0.
     """
     return m.stats()
 
@@ -402,9 +413,10 @@ def main(transport: str | None = None) -> None:
     Defaults to stdio: that is how MCP clients spawn an installed
     server. Set MIRSAD_TRANSPORT=streamable-http to serve HTTP."""
     mcp.run(transport=transport
-            or os.environ.get("MIRSAD_TRANSPORT", "stdio"))
+            or os.environ.get("MIRSAD_TRANSPORT") or "stdio")
 
 
 if __name__ == "__main__":
-    # Direct module runs keep the HTTP default the connectors use.
-    main(os.environ.get("MIRSAD_TRANSPORT", "streamable-http"))
+    # stdio unless MIRSAD_TRANSPORT says otherwise: MCP hosts spawn
+    # this module over stdio; HTTP deployments set the variable.
+    main()

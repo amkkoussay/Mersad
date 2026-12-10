@@ -27,7 +27,8 @@ URL = f"http://127.0.0.1:{PORT}/mcp"
 
 async def main() -> int:
     db = os.path.join(tempfile.mkdtemp(), "mcp.db")
-    env = dict(os.environ, MIRSAD_DB=db, MIRSAD_PORT=str(PORT))
+    env = dict(os.environ, MIRSAD_DB=db, MIRSAD_PORT=str(PORT),
+               MIRSAD_TRANSPORT="streamable-http")
     proc = subprocess.Popen(
         [os.path.join(HERE, ".venv", "bin", "python"), "-m", "mirsad.mcp_server"],
         cwd=HERE, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
