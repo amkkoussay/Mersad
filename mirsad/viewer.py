@@ -326,3 +326,65 @@ function showStory(id){
 </body>
 </html>
 """
+
+
+# --- English (LTR) rendering of the same page, served at /?lang=en ---
+# The Arabic page above stays the source of truth; the English view is the
+# same markup with its visible strings swapped and the document set LTR.
+# Each pair carries enough surrounding context to be unambiguous, so a
+# plain string replace cannot clip a longer Arabic word by accident.
+_EN_REPLACEMENTS = [
+    ('<html lang="ar">', '<html lang="en" dir="ltr">'),
+    ('مِرصاد', 'MIRSAD'),
+    ('خريطة الذاكرة الحية', 'Live Memory Map'),
+    ('متصل — تُبنى الذاكرة أمامك', 'Connected — memory building live'),
+    ('>كيان</span>', '>Entity</span>'),
+    ('>قرار</span>', '>Decision</span>'),
+    ('>قيمة</span>', '>Value</span>'),
+    ('>تعارض مفتوح</span>', '>Open conflict</span>'),
+    ('<span>العقد <b', '<span>Nodes <b'),
+    ('<span>الروابط <b', '<span>Edges <b'),
+    ('<span>القرارات <b', '<span>Decisions <b'),
+    ('<span>الحقائق <b', '<span>Facts <b'),
+    ('<span>تعارضات <b', '<span>Conflicts <b'),
+    ('<aside id="panel" class="hidden" dir="rtl">',
+     '<aside id="panel" class="hidden" dir="ltr">'),
+    ('اسحب للتنقل · قرّب بإصبعين أو بعجلة الفأرة · اضغط أي عقدة لتقرأ قصتها',
+     'Drag to pan · pinch or scroll to zoom · tap any node to read its story'),
+    ('الحقائق الحالية (', 'Current facts ('),
+    ('لا حقائق حالية بعد.', 'No current facts yet.'),
+    ('· منذ ', '· since '),
+    ('قرارات شارك فيها (', 'Decisions involving this ('),
+    ('لا قرارات مرتبطة بعد.', 'No linked decisions yet.'),
+    ('إجمالي الحقائق عبر الزمن (بما فيها المنتهية): ',
+     'Total facts over time (incl. expired): '),
+    ('أين ذُكرت هذه القيمة؟', 'Where is this value used?'),
+    ('اتخذه ', 'Decided by '),
+    (' · الحالة: ', ' · status: '),
+    ("'الأسباب'", "'Reasons'"),
+    ("'الأدلة'", "'Evidence'"),
+    ("'البدائل المرفوضة'", "'Rejected alternatives'"),
+    ("'الآثار'", "'Effects'"),
+    ("'النتائج'", "'Outcomes'"),
+]
+
+
+def _build_english() -> str:
+    html = VIEWER_HTML
+    for ar, en in _EN_REPLACEMENTS:
+        html = html.replace(ar, en)
+    return html
+
+
+VIEWER_HTML_EN = _build_english()
+
+
+def render_viewer(lang: str | None = None) -> str:
+    """Return the viewer page for the requested language.
+
+    Arabic (RTL) is the default; lang starting with 'en' serves the
+    English (LTR) view. Any other value falls back to Arabic, so an
+    unknown ?lang= never yields a broken page."""
+    if (lang or "").lower().startswith("en"):
+        return VIEWER_HTML_EN
+    return VIEWER_HTML

@@ -28,7 +28,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
 from .core import Mirsad, parse_ts
-from .viewer import VIEWER_HTML
+from .viewer import render_viewer
 
 DB_PATH = os.environ.get("MIRSAD_DB", os.path.expanduser("~/mirsad.db"))
 m = Mirsad(DB_PATH)
@@ -604,8 +604,9 @@ def version_info() -> dict:
 @mcp.custom_route("/", methods=["GET"])
 async def viewer_page(request: Request) -> HTMLResponse:
     """The live memory map: watch the shared memory as a network while
-    agents write to it, and click any node to read its story."""
-    return HTMLResponse(VIEWER_HTML)
+    agents write to it, and click any node to read its story.
+    Arabic (RTL) by default; append ?lang=en for the English (LTR) view."""
+    return HTMLResponse(render_viewer(request.query_params.get("lang")))
 
 
 @mcp.custom_route("/logo.svg", methods=["GET"])
