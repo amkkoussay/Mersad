@@ -1,7 +1,7 @@
 """MIRSAD command line — the same operations the MCP tools expose.
 
 Examples:
-    python -m mirsad.cli --db ~/mirsad.db fact "Project X" uses_cache Redis --agent agent-a
+    python -m mirsad.cli --db ~/mirsad.db fact "Project X" uses_cache Redis --agent agent-a --verification verified
     python -m mirsad.cli --db ~/mirsad.db why Redis
     python -m mirsad.cli --db ~/mirsad.db export > DECISIONS.md
     python -m mirsad.cli --db ~/mirsad.db export --format json > decisions.json
@@ -28,6 +28,12 @@ def main() -> None:
     f.add_argument("predicate")
     f.add_argument("value")
     f.add_argument("--agent", default="user")
+    f.add_argument("--verification",
+                   choices=["verified", "hypothesis", "unmarked"],
+                   default="unmarked",
+                   help="writer-claimed status: verified = checked "
+                        "against a source/observation, hypothesis = "
+                        "inference/guess, unmarked = no claim (default)")
 
     c = sub.add_parser("current")
     c.add_argument("subject")
@@ -95,7 +101,7 @@ def main() -> None:
     m = Mirsad(args.db)
 
     if args.cmd == "fact":
-        out = m.remember_fact(args.subject, args.predicate, args.value, source_agent=args.agent)
+        out = m.remember_fact(args.subject, args.predicate, args.value, source_agent=args.agent, verification=args.verification)
     elif args.cmd == "current":
         out = m.current_fact(args.subject, args.predicate)
     elif args.cmd == "fact-at":

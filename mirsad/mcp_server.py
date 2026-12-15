@@ -15,7 +15,7 @@ from __future__ import annotations
 import hmac
 import os
 import sys
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import parse_qs
 
 from mcp.server.fastmcp import FastMCP
@@ -170,6 +170,15 @@ def remember_fact(
     source_ref: Annotated[str, Field(description=(
         "Optional provenance pointer: a URL, file path, message id or "
         "citation the fact came from. Empty string means none."))] = "",
+    verification: Annotated[
+        Literal["verified", "hypothesis", "unmarked"],
+        Field(description=(
+            "Writer-claimed status: 'verified' = you checked it "
+            "against a source/observation (include source_ref where "
+            "one exists); 'hypothesis' = inference, guess or "
+            "unconfirmed report; 'unmarked' (default) = no claim. "
+            "The system records the claim, never adjudicates truth, "
+            "and status never auto-wins a conflict."))] = "unmarked",
 ) -> dict:
     """Store one durable fact (subject, predicate, value) in shared memory.
 
@@ -181,12 +190,17 @@ def remember_fact(
     challenges a standing value, the standing value stays current and
     the new one waits as a pending candidate with a conflict opened for
     the owner — it does not take over. Re-writing the identical value
-    is a no-op duplicate. Returns {fact_id, superseded_fact_id,
-    conflict_opened, pending}: check `pending`/`conflict_opened` to
-    learn whether your value is current or awaiting the owner's ruling.
+    is a no-op duplicate. Re-writing your OWN value with a new
+    verification status supersedes it (the timeline shows
+    hypothesis -> verified); another agent's same-value write no-ops
+    and reports the existing status. Returns {fact_id,
+    superseded_fact_id, conflict_opened, pending, verification}:
+    check `pending`/`conflict_opened` to learn whether your value is
+    current or awaiting the owner's ruling.
     """
     return m.remember_fact(subject, predicate, value, source_agent=agent,
-                           source_ref=source_ref or None)
+                           source_ref=source_ref or None,
+                           verification=verification)
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -205,7 +219,8 @@ def current_fact(
     values are never returned here — only the standing value counts as
     current. Read-only and idempotent. Returns the fact record {id,
     subject, predicate, object, valid_from, valid_to, recorded_at,
-    source_agent, confidence, currently_valid}, or null when no standing
+    source_agent, confidence, verification, currently_valid}, or null
+    when no standing
     fact exists for that pair. Example: current_fact("project-x",
     "deadline") returns the standing deadline fact, or null if none was
     ever recorded.

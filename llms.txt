@@ -14,7 +14,7 @@ Instead of every assistant keeping its own private, forgetful memory, MIRSAD giv
 
 ## The 15 MCP tools
 
-- `remember_fact` — store a fact (subject, predicate, value); the same agent updating its own value invalidates the previous one, while a different agent's challenge waits as a pending candidate and opens a conflict for the owner
+- `remember_fact` — store a fact (subject, predicate, value); the same agent updating its own value invalidates the previous one, while a different agent's challenge waits as a pending candidate and opens a conflict for the owner. Optional writer-claimed `verification`: `verified` (checked against a source/observation) / `hypothesis` (inference or guess) / `unmarked` (default, no claim); status never auto-wins a conflict, and `open_conflicts` shows both sides' marks for the owner's ruling
 - `current_fact` — the currently valid value of a fact
 - `fact_at` — what was true at a past moment for one subject+predicate; `at` is ISO 8601 (date = start of day local, naive = local, offset honored), pending challengers never count
 - `timeline` — the full history of a fact, including invalidated values

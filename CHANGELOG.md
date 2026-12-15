@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- Writer-claimed verification marker on facts (#13): `verification` is `verified` (checked against a source/observation) / `hypothesis` (inference or guess) / `unmarked` (default, no claim), set via MCP `remember_fact` or CLI `fact --verification`, and returned by every fact read surface, the graph, and the Markdown export (`[verified]`/`[hypothesis]`). Schema v4 (additive column; legacy rows are `unmarked`, rollback-safe). Status never auto-wins a conflict — `open_conflicts` shows both sides' marks so the owner rules with them. Same-agent status-only change supersedes (timeline keeps the audit trail); a different agent's same-value status claim no-ops and reports the existing mark. No recall filter or ranking by status.
 - `fact_at` exposed (#22): read-only MCP tool `fact_at(subject, predicate, at)` and CLI `fact-at subject predicate at` answer "what was true then?" for one attribute, as the README promised. `at` is ISO 8601 (date = start of day local time, naive datetime = local time, offset/`Z` honored); an unparseable timestamp is an error, never a silent null. Valid-time only, per current knowledge; pending challengers never count. Tool count 14 → 15.
 
 ### Fixed
