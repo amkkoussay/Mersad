@@ -4,7 +4,7 @@
 
 ![MIRSAD — one memory for every AI agent](assets/banner.svg)
 
-![License: Proprietary](https://img.shields.io/badge/License-Proprietary%20%7C%20All%20rights%20reserved-8B0000.svg)
+![License: Attribution + Anti-Rebranding](https://img.shields.io/badge/License-Attribution%20%2B%20Anti--Rebranding-8B0000.svg)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-8FC1F0.svg)
 ![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP-DBE7F5.svg)
 ![Local-first](https://img.shields.io/badge/Local--first-yes-58D68A.svg)
@@ -14,10 +14,7 @@
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/amkkoussay/mersad)
 [![PyPI downloads](https://static.pepy.tech/badge/mirsad-mcp)](https://pepy.tech/projects/mirsad-mcp)
 [![M8ven Score](https://m8ven.ai/badge/mcp/amkkoussay-mersad-qvj17r?v=6ae4cc333e2e157573e90df7c29c6c68)](https://m8ven.ai/mcp/amkkoussay-mersad-qvj17r?s=readme)
-[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16853/badge)](https://www.bestpractices.dev/projects/16853)
 [![amkkoussay/Mersad MCP server](https://glama.ai/mcp/servers/amkkoussay/Mersad/badges/score.svg)](https://glama.ai/mcp/servers/amkkoussay/Mersad)
-
-<sub>The OpenSSF badge is a best-practices self-attestation by the project, not a security certification or an independent audit.</sub>
 
 <p align="center">
   <img src="assets/demo.gif" alt="MIRSAD demo — an MCP client storing facts, recording a decision with its reasons, and resolving a cross-agent conflict (fictional demo data)" width="880" />
@@ -45,7 +42,7 @@ repository is `Mersad`; the PyPI package and its command are `mirsad-mcp`
 
 ## What is MIRSAD?
 
-MIRSAD is a **proprietary shared memory server for AI agents**, built on the
+MIRSAD is a **shared memory server for AI agents**, built on the
 Model Context Protocol (MCP). Instead of every assistant keeping its own
 private, forgetful memory, MIRSAD gives all of them **one collective memory**
 they can read and write: Claude, ChatGPT, or any MCP client.
@@ -253,13 +250,14 @@ Run the local server, then open **http://127.0.0.1:8765/** in your browser: a li
 
 ## License and ownership
 
-Copyright © 2026 Koussay Mehdouani. **All rights reserved.**
+Copyright © 2026 Koussay Mehdouani.
 
-MIRSAD is proprietary software, not open source. No license is granted by
-accessing or viewing this repository. Copying, republishing, mirroring,
-hosting, redistributing, sublicensing, selling, modifying, creating
-derivative works from, or incorporating MIRSAD into another product or
-service is prohibited without a separate written agreement signed by
-Koussay Mehdouani. See [LICENSE](LICENSE) for the full terms. Earlier
-versions already released under the MIT License remain governed by that
-license for those copies only.
+You may use, copy, modify, and incorporate MIRSAD's code into other
+projects, and personal trial is expressly allowed — under two conditions
+only: (1) any use in another project must clearly credit **"MIRSAD by
+Koussay Mehdouani"** with a link to this repository, and keep the copyright
+and license notice; using the code without naming the author is prohibited.
+(2) You may not republish or rebrand MIRSAD itself under another name or
+present it as your own product. See [LICENSE](LICENSE) for the full terms.
+Earlier versions already released under the MIT License remain governed by
+that license for those copies only.

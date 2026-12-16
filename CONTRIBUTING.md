@@ -49,10 +49,15 @@ python3 -m venv .venv && .venv/bin/pip install "mcp[cli]<2"
 
 ## Ownership and license terms
 
-MIRSAD is proprietary software. Copyright © 2026 Koussay Mehdouani; all
-rights reserved. Opening an issue, viewing this repository, or submitting a
-contribution does not grant any right to copy, republish, redistribute,
-host, sublicense, sell, modify, or create derivative works from MIRSAD.
-Contributions are accepted only under terms agreed with the owner; do not
-submit material you do not have the right to contribute. See
-[LICENSE](LICENSE).
+MIRSAD is owned by Koussay Mehdouani and licensed under the MIRSAD
+Attribution and Anti-Rebranding License (see [LICENSE](LICENSE)): code may
+be reused in other projects only with clear credit to "MIRSAD by Koussay
+Mehdouani", and MIRSAD itself may not be republished under another name.
+
+Contributions are accepted only if you agree, in writing in the pull
+request, to assign to Koussay Mehdouani all rights in your contribution
+(or, where assignment is not possible, to grant him a perpetual,
+worldwide, royalty-free license to use, modify, and distribute it under
+any terms). You will be credited by name. Contributions without this
+agreement will not be merged. Do not submit material you do not have the
+right to contribute.

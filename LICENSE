@@ -1,40 +1,38 @@
-MIRSAD Proprietary License
+MIRSAD Attribution and Anti-Rebranding License
 
-Copyright (c) 2026 Koussay Mehdouani. All rights reserved.
+Copyright (c) 2026 Koussay Mehdouani. All rights reserved except as
+expressly granted below.
 
-MIRSAD, including its source code, documentation, designs, names, logos,
-and associated materials (collectively, the "Software"), is proprietary
-software owned by Koussay Mehdouani and is protected by copyright and other
-intellectual-property laws.
+MIRSAD, including its source code, documentation, and associated materials
+(collectively, the "Software"), is owned by Koussay Mehdouani.
 
-NO LICENSE IS GRANTED by publication of, access to, or possession of the
-Software. Except where a separate written agreement signed by Koussay
-Mehdouani expressly grants a right, you may not, directly or indirectly:
+Permission is granted, free of charge, to any person obtaining a copy of
+the Software to use, copy, modify, merge, publish, distribute, and
+incorporate the Software, in whole or in part, into other projects,
+subject only to the following conditions:
 
-- copy, reproduce, download for redistribution, or store the Software for
-  the purpose of further distribution;
-- publish, republish, upload, mirror, host, transmit, distribute,
-  redistribute, sublicense, rent, lease, lend, sell, or otherwise make the
-  Software, or any part of it, available to any third party;
-- modify, adapt, translate, port, or create derivative works from the
-  Software;
-- incorporate the Software, or any part of it, into another product,
-  service, repository, package, dataset, or model;
-- use the Software for commercial purposes or provide it as a hosted or
-  managed service;
-- remove, obscure, or alter copyright, ownership, or proprietary notices.
+1. Attribution is mandatory. Any use of the Software or its code in another
+   project, product, service, repository, package, or publication must
+   clearly credit the original author by name — "MIRSAD by Koussay
+   Mehdouani" — with a link to the original project
+   (https://github.com/amkkoussay/Mersad), in the project's documentation,
+   credits, or about section, and must retain this copyright and license
+   notice in all copies or substantial portions of the Software. Using the
+   code without naming Koussay Mehdouani is prohibited.
 
-Viewing the Software through an official channel authorized by the owner
-does not grant any right to use, copy, modify, publish, or redistribute it.
-Any use not expressly authorized in a signed written agreement is prohibited
-and reserved to the owner.
+2. No republishing under another name. You may not republish, rebrand,
+   rename, mirror, host, or redistribute the Software as a whole, or a
+   substantial part of it, under a different name, or present it as your
+   own original product. Any republication of the Software itself must
+   keep the name MIRSAD and the attribution required above.
 
-Nothing in this notice revokes rights that were validly granted under the MIT
-License in copies of earlier versions already released under that license, or
-rights in third-party contributions that remain governed by their original
-license terms. Those earlier grants apply only to the copies and material
-covered by them and do not grant rights in later proprietary versions or
-material.
+Personal, non-commercial trial and evaluation are expressly allowed.
+
+Nothing in this license revokes rights that were validly granted under the
+MIT License in copies of earlier versions already released under that
+license, or rights in third-party contributions that remain governed by
+their original license terms. Those earlier grants apply only to the
+copies and material covered by them.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
