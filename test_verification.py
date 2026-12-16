@@ -1,6 +1,7 @@
 """Issue #13: writer-claimed verification marker on facts.
 
-verified | hypothesis | unmarked (default), schema v4. The system
+verified | hypothesis | unmarked (default), schema v4
+(attestations follow-up: schema v5, see test_attestations.py). The system
 records the writer's claim, never adjudicates truth: status never
 auto-wins a conflict, a different agent's same-value status claim
 no-ops, and legacy rows migrate to 'unmarked'.
@@ -170,7 +171,7 @@ check("purge removes verified facts like any other",
       out["facts"] >= 1 and m.current_fact("SecretProj", "token_hint")
       is None, str(out))
 
-# Legacy v3 database migrates to v4, rows unmarked.
+# Legacy v3 database migrates to current schema, rows unmarked.
 db = os.path.join(tempfile.mkdtemp(), "legacy.db")
 lm = Mirsad(db)
 lm.remember_fact("Legacy", "color", "blue", source_agent="agent-a")
@@ -181,8 +182,8 @@ raw.execute("UPDATE meta SET v=3 WHERE k='schema_version'")
 raw.commit()
 raw.close()
 lm = Mirsad(db)
-check("legacy v3 migrates to schema v4, rows unmarked",
-      lm.version_info()["schema_version"] == 4
+check("legacy v3 migrates to schema v5, rows unmarked",
+      lm.version_info()["schema_version"] == 5
       and lm.current_fact("Legacy", "color")["verification"]
       == "unmarked")
 lm.db.close()
@@ -196,7 +197,7 @@ schema = json.dumps(rf.inputSchema)
 check("MCP remember_fact schema carries verification enum",
       '"verified"' in schema and '"hypothesis"' in schema
       and '"unmarked"' in schema, schema[:300])
-check("tool count still 15", len(tools) == 15, str(len(tools)))
+check("tool count is 16", len(tools) == 16, str(len(tools)))
 
 
 async def call_mcp():

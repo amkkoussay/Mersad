@@ -89,13 +89,13 @@ try:
 except ValueError as e:
     check("invalid timestamp raises", "invalid ISO 8601" in str(e))
 
-# MCP surface: present, read-only, count 15; invalid at errors.
+# MCP surface: present, read-only, count 16; invalid at errors.
 from mirsad.mcp_server import mcp  # noqa: E402
 
 tools = asyncio.run(mcp.list_tools())
 by_name = {t.name: t for t in tools}
 check("fact_at is an MCP tool", "fact_at" in by_name)
-check("tool count is 15", len(tools) == 15, str(len(tools)))
+check("tool count is 16", len(tools) == 16, str(len(tools)))
 check("fact_at is read-only",
       by_name["fact_at"].annotations.readOnlyHint is True)
 

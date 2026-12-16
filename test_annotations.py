@@ -19,7 +19,7 @@ READ_ONLY_TOOLS = {"current_fact", "timeline", "subject_brief", "why",
 
 def test_all_tools_fully_annotated():
     tools = asyncio.run(mcp.list_tools())
-    assert len(tools) == 15, [t.name for t in tools]
+    assert len(tools) == 16, [t.name for t in tools]
     for t in tools:
         a = t.annotations
         assert a is not None, t.name
@@ -32,4 +32,4 @@ def test_all_tools_fully_annotated():
 
 if __name__ == "__main__":
     test_all_tools_fully_annotated()
-    print("annotations: 15/15 tools fully declared")
+    print("annotations: 16/16 tools fully declared")

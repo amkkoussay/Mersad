@@ -145,7 +145,7 @@ check("resolve_conflict is not an MCP tool",
       "resolve_conflict" not in names, str(sorted(names)))
 check("open_conflicts stays available to agents",
       "open_conflicts" in names)
-check("tool count is 15 (fact_at added, #22)", len(names) == 15, str(len(names)))
+check("tool count is 16 (attest_fact added, #13)", len(names) == 16, str(len(names)))
 
 # ---------- CLI: resolve applies a ruling; --winner is required ----------
 tmp = tempfile.mkdtemp()

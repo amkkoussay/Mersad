@@ -12,9 +12,10 @@ Instead of every assistant keeping its own private, forgetful memory, MIRSAD giv
 - From source: `git clone https://github.com/amkkoussay/Mersad.git`, install `requirements.txt`, run `python -m mirsad.mcp_server`
 - Full instructions: [llms-install.md](https://github.com/amkkoussay/Mersad/blob/main/llms-install.md) and [SETUP-AR.md](https://github.com/amkkoussay/Mersad/blob/main/SETUP-AR.md) (Arabic)
 
-## The 15 MCP tools
+## The 16 MCP tools
 
-- `remember_fact` — store a fact (subject, predicate, value); the same agent updating its own value invalidates the previous one, while a different agent's challenge waits as a pending candidate and opens a conflict for the owner. Optional writer-claimed `verification`: `verified` (checked against a source/observation) / `hypothesis` (inference or guess) / `unmarked` (default, no claim); status never auto-wins a conflict, and `open_conflicts` shows both sides' marks for the owner's ruling
+- `remember_fact` — store a fact (subject, predicate, value); the same agent updating its own value invalidates the previous one, while a different agent's challenge waits as a pending candidate and opens a conflict for the owner. Optional writer-claimed `verification`: `verified` (checked against a source/observation) / `hypothesis` (inference or guess) / `unmarked` (default, no claim); status never auto-wins a conflict, and `open_conflicts` shows both sides' marks for the owner's ruling. A different agent re-writing the same value as `verified` attests the standing fact instead of duplicating it
+- `attest_fact` — record a checked stance (`verified` / `disputed`) on another agent's fact by id, including pending challengers and historical rows; append-only, each agent counted once by latest stance, identical retries are idempotent, self-attestation is rejected, and attestations never auto-win a conflict (a dispute alone opens none)
 - `current_fact` — the currently valid value of a fact
 - `fact_at` — what was true at a past moment for one subject+predicate; `at` is ISO 8601 (date = start of day local, naive = local, offset honored), pending challengers never count
 - `timeline` — the full history of a fact, including invalidated values
@@ -25,7 +26,7 @@ Instead of every assistant keeping its own private, forgetful memory, MIRSAD giv
 - `why` — explain a decision: reasons, evidence, alternatives rejected, outcomes
 - `recall` — hybrid recall over facts, decisions and raw episodes (keyword full-text search + structural queries); open conflicts touching the query are reported with the results. Pass `compact: true` to omit indexed duplicates and raw sources of facts already in the response; the default is unchanged.
 - `list_subjects` — browse subjects by name prefix with current-fact counts (namespace discovery); `memory_stats` also lists the agent IDs already in use, and `recall` accepts a `subject_prefix` scope
-- `fact_provenance` — read one non-pending fact and its raw source when available, by `fact_id`
+- `fact_provenance` — read one non-pending fact, its raw source when available, and its full attestation history, by `fact_id`
 - `open_conflicts` — list cross-agent conflicts waiting for the owner. Rulings are owner-only via the CLI (`mirsad resolve <id> --winner standing|challenger --resolution "..."`); there is deliberately no resolve MCP tool, so an agent can never settle a disagreement itself
 - `memory_stats` — counts of entities, facts, decisions and conflicts, plus the distinct agent IDs in use
 - `version_info` — the running server and package version
