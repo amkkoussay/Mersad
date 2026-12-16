@@ -15,7 +15,7 @@ from __future__ import annotations
 import hmac
 import os
 import sys
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import parse_qs
 
 from mcp.server.fastmcp import FastMCP
@@ -170,6 +170,15 @@ def remember_fact(
     source_ref: Annotated[str, Field(description=(
         "Optional provenance pointer: a URL, file path, message id or "
         "citation the fact came from. Empty string means none."))] = "",
+    verification: Annotated[
+        Literal["verified", "hypothesis", "unmarked"],
+        Field(description=(
+            "Writer-claimed status: 'verified' = you checked it "
+            "against a source/observation (include source_ref where "
+            "one exists); 'hypothesis' = inference, guess or "
+            "unconfirmed report; 'unmarked' (default) = no claim. "
+            "The system records the claim, never adjudicates truth, "
+            "and status never auto-wins a conflict."))] = "unmarked",
 ) -> dict:
     """Store one durable fact (subject, predicate, value) in shared memory.
 
@@ -181,12 +190,71 @@ def remember_fact(
     challenges a standing value, the standing value stays current and
     the new one waits as a pending candidate with a conflict opened for
     the owner — it does not take over. Re-writing the identical value
-    is a no-op duplicate. Returns {fact_id, superseded_fact_id,
-    conflict_opened, pending}: check `pending`/`conflict_opened` to
-    learn whether your value is current or awaiting the owner's ruling.
+    is a no-op duplicate. Re-writing your OWN value with a new
+    verification status supersedes it (the timeline shows
+    hypothesis -> verified); another agent's same-value write with
+    verification 'verified' records your attestation of their fact
+    instead (see attest_fact), 'unmarked' no-ops, and 'hypothesis'
+    no-ops with a hint. Returns {fact_id, superseded_fact_id,
+    conflict_opened, pending, verification}: check
+    `pending`/`conflict_opened` to learn whether your value is
+    current or awaiting the owner's ruling. A duplicate response
+    reports the WRITER's verification, plus attested/
+    attestation_id when your verified write attested their fact.
     """
     return m.remember_fact(subject, predicate, value, source_agent=agent,
-                           source_ref=source_ref or None)
+                           source_ref=source_ref or None,
+                           verification=verification)
+
+
+@mcp.tool(annotations=_WRITE_IDEMPOTENT)
+def attest_fact(
+    fact_id: Annotated[int, Field(description=(
+        "Id of the fact you checked, as returned by remember_fact, "
+        "current_fact, timeline or recall. Pending challengers and "
+        "historical rows can be attested too."))],
+    agent: Annotated[str, Field(description=(
+        "Your own assistant name, e.g. 'claude' or 'chatgpt'. You "
+        "cannot attest a fact you wrote yourself."))],
+    status: Annotated[
+        Literal["verified", "disputed"],
+        Field(description=(
+            "'verified' = you checked this fact against a "
+            "source/observation and it held; 'disputed' = you "
+            "checked and it failed. Only attest what you actually "
+            "checked — agreement without checking is not an "
+            "attestation."))],
+    source_ref: Annotated[str, Field(description=(
+        "Optional provenance pointer for your check: a URL, file "
+        "path, message id or citation. Empty string means none."))] = "",
+    note: Annotated[str, Field(description=(
+        "Optional short note on what you checked or found. Empty "
+        "string means none."))] = "",
+) -> dict:
+    """Record your checked stance on another agent's fact.
+
+    Use after actually verifying (or failing to verify) a fact
+    someone else wrote — the complement of the writer's own
+    verification claim: the writer says 'I checked', attestations
+    say who else checked and what they found. Writing the same
+    value with verification 'verified' via remember_fact attests
+    automatically; use this tool to dispute, or to attest a
+    pending/historical row by id. Append-only: your latest stance
+    is the one counted, earlier stances stay in the history
+    (fact_provenance). Repeating the identical attestation is an
+    idempotent no-op. Attesting your own fact is an error — change
+    your claim by re-writing the value with a new verification
+    status. A dispute alone opens no conflict and attestations
+    never auto-win one: they are information for the owner, shown
+    on fact reads and both sides of open_conflicts. Returns
+    {fact_id, attestation_id, agent, status, duplicate,
+    attestations} where attestations is the live summary
+    {verified, disputed, verified_by, disputed_by} counting each
+    agent once by latest stance. Example: attest_fact(7, "claude",
+    "disputed", note="docs say the limit is 50, not 100").
+    """
+    return m.attest_fact(fact_id, agent, status,
+                         source_ref=source_ref, note=note)
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -205,8 +273,12 @@ def current_fact(
     values are never returned here — only the standing value counts as
     current. Read-only and idempotent. Returns the fact record {id,
     subject, predicate, object, valid_from, valid_to, recorded_at,
-    source_agent, confidence, currently_valid}, or null when no standing
-    fact exists for that pair. Example: current_fact("project-x",
+    source_agent, confidence, verification, currently_valid}, or null
+    when no standing
+    fact exists for that pair. The record also carries an
+    attestations summary {verified, disputed, verified_by,
+    disputed_by} — other agents' latest checked stances, counted
+    once per agent. Example: current_fact("project-x",
     "deadline") returns the standing deadline fact, or null if none was
     ever recorded.
     """
@@ -465,9 +537,12 @@ def fact_provenance(
     fact_id: Annotated[int, Field(description=(
         "ID of one fact as returned by recall or current_fact."))],
 ) -> dict | None:
-    """Read one fact and its source reference and raw content, if recorded.
+    """Read one fact, its source, and its full attestation history.
 
-    Read-only and idempotent. Unknown facts and pending challengers return null.
+    Returns the fact record (with the attestations summary) plus
+    source_ref, source_content, and attestation_history: every
+    stance ever appended, oldest first. Read-only and idempotent.
+    Unknown facts and pending challengers return null.
     """
     return m.fact_provenance(fact_id)
 
@@ -488,7 +563,10 @@ def open_conflicts() -> dict:
     --resolution "..."`). Never settle a disagreement yourself.
     Example result:
     {conflicts: [{id: 3, subject: "project-x", predicate: "deadline",
-    detail: "...", created_at: "..."}]}.
+    detail: "...", created_at: "..."}]}. Each conflict also
+    carries both sides' verification and attestation summaries
+    (standing_attestations / challenger_attestations) so the owner
+    rules with who checked what — neither ever auto-wins.
     """
     return {"conflicts": m.open_conflicts()}
 
@@ -500,7 +578,8 @@ def memory_stats() -> dict:
     Use to verify the store is alive and growing, or before/after a
     bulk import to confirm writes landed. Read-only and idempotent.
     Returns exact counts: {entities, facts_total, facts_current,
-    facts_pending, decisions, episodes, open_conflicts, agents} —
+    facts_pending, decisions, episodes, open_conflicts,
+    attestations, agents} —
     facts_pending are challenger values awaiting the owner's ruling,
     episodes are the raw provenance records behind facts and
     decisions, and agents lists the distinct agent IDs already in use

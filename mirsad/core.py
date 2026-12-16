@@ -57,8 +57,20 @@ CREATE TABLE IF NOT EXISTS facts (
     expired_at REAL,
     source_agent TEXT NOT NULL,
     episode_id INTEGER REFERENCES episodes(id),
-    confidence REAL NOT NULL DEFAULT 1.0
+    confidence REAL NOT NULL DEFAULT 1.0,
+    verification TEXT NOT NULL DEFAULT 'unmarked'  -- verified|hypothesis|unmarked (writer-claimed, #13)
 );
+CREATE TABLE IF NOT EXISTS attestations (
+    id INTEGER PRIMARY KEY,
+    fact_id INTEGER NOT NULL REFERENCES facts(id),
+    agent TEXT NOT NULL,
+    status TEXT NOT NULL,  -- verified|disputed (cross-agent attestation, #13)
+    source_ref TEXT,
+    note TEXT,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_attestations_fact
+    ON attestations(fact_id, agent, created_at);
 CREATE TABLE IF NOT EXISTS decisions (
     id INTEGER PRIMARY KEY,
     title TEXT NOT NULL,
@@ -155,7 +167,26 @@ def parse_ts(value: str) -> float:
 #       candidate; the standing value stays current until the owner
 #       rules), episodes.fts_rowid (episode content is indexed and
 #       searchable like facts and decisions).
-SCHEMA_VERSION = 3
+#   v4: facts.verification (writer-claimed verified|hypothesis|unmarked
+#       marker, #13; legacy rows are 'unmarked' — the migration does
+#       not retroactively claim writers checked or doubted anything).
+#   v5: attestations table (cross-agent verified|disputed stances on a
+#       fact, #13 follow-up; additive, no backfill — a fact nobody
+#       else checked simply has no attestation rows).
+SCHEMA_VERSION = 5
+
+# Writer-claimed verification states (#13). The system records the
+# claim, never adjudicates truth: 'verified' means the writer checked
+# against a source/observation, 'hypothesis' an inference or guess,
+# 'unmarked' no claim at all.
+VERIFICATION_VALUES = ("verified", "hypothesis", "unmarked")
+
+# Cross-agent attestation stances (#13 follow-up): another agent
+# checked someone else's fact and either confirmed it ('verified')
+# or found it wrong ('disputed'). Append-only history; each agent's
+# LATEST stance is the one that counts. Attestations are recorded,
+# never aggregated into a system label, score or auto-win.
+ATTESTATION_VALUES = ("verified", "disputed")
 
 
 class Mirsad:
@@ -225,7 +256,52 @@ class Mirsad:
         if self._stored_schema_version(conn) < 3:
             self._migrate_v3(conn)
             self._set_schema_version(conn, 3)
+        if self._stored_schema_version(conn) < 4:
+            self._migrate_v4(conn)
+            self._set_schema_version(conn, 4)
+        if self._stored_schema_version(conn) < 5:
+            self._migrate_v5(conn)
+            self._set_schema_version(conn, 5)
         conn.commit()
+
+    def _migrate_v5(self, conn: sqlite3.Connection) -> None:
+        # Cross-agent attestations (#13 follow-up). Additive table +
+        # index, no backfill: existing facts gain no attestation rows
+        # (nobody else has checked them yet, and the migration must
+        # not pretend otherwise). No CHECK on status (house style;
+        # core validates), and attestation text is deliberately not
+        # FTS-indexed, or searching an attester's note would surface
+        # the fact as if the note were its content.
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='attestations'").fetchone()
+        if not exists:
+            conn.execute(
+                """CREATE TABLE attestations (
+                       id INTEGER PRIMARY KEY,
+                       fact_id INTEGER NOT NULL REFERENCES facts(id),
+                       agent TEXT NOT NULL,
+                       status TEXT NOT NULL,
+                       source_ref TEXT,
+                       note TEXT,
+                       created_at REAL NOT NULL
+                   )""")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_attestations_fact "
+            "ON attestations(fact_id, agent, created_at)")
+
+    def _migrate_v4(self, conn: sqlite3.Connection) -> None:
+        # Writer-claimed verification marker (#13). Legacy rows become
+        # 'unmarked': migration must not retroactively label history
+        # as checked ('verified') or doubted ('hypothesis'). Additive
+        # column with a constant default — old code ignoring it reads
+        # and writes fine, so rollback is safe. No CHECK constraint
+        # (house style; core validates), and the value is deliberately
+        # not FTS-indexed, or searching 'verified' would hit everything.
+        if "verification" not in self._columns(conn, "facts"):
+            conn.execute(
+                "ALTER TABLE facts ADD COLUMN verification "
+                "TEXT NOT NULL DEFAULT 'unmarked'")
 
     def _migrate_v3(self, conn: sqlite3.Connection) -> None:
         # Pending candidates: a fact written by one agent over another
@@ -557,6 +633,7 @@ class Mirsad:
         source_ref: str | None = None,
         episode: str | None = None,
         confidence: float = 1.0,
+        verification: str = "unmarked",
     ) -> dict:
         """One transaction: any failure rolls the whole write back, so a
         half-written fact (an episode with no fact, an entity with no
@@ -567,7 +644,7 @@ class Mirsad:
                 subject, predicate, object_text, source_agent,
                 subject_type=subject_type, valid_from=valid_from,
                 source_ref=source_ref, episode=episode,
-                confidence=confidence)
+                confidence=confidence, verification=verification)
         except Exception:
             self.db.rollback()
             raise
@@ -583,6 +660,7 @@ class Mirsad:
         source_ref: str | None = None,
         episode: str | None = None,
         confidence: float = 1.0,
+        verification: str = "unmarked",
     ) -> dict:
         """Store a fact. If the SAME agent rewrites its own standing
         value, the old one is invalidated (valid_to closed, expired_at
@@ -594,7 +672,26 @@ class Mirsad:
         owner's ruling (resolve_conflict) can promote the challenger.
         Rewriting the SAME value that is already current is a no-op
         (idempotent): agents retry writes, and a duplicate active row
-        would silently double the fact in storage and in the index."""
+        would silently double the fact in storage and in the index.
+        Verification (#13) is writer-claimed: 'verified' = checked
+        against a source/observation (source_ref encouraged, not
+        required), 'hypothesis' = inference or unconfirmed report,
+        'unmarked' (default) = no claim. It never auto-wins a
+        conflict. The same agent re-writing its own value with a new
+        status supersedes (timeline shows hypothesis -> verified),
+        carrying any attestations forward to the new row; a
+        different agent's same-value write with verification=
+        'verified' records a cross-agent attestation instead of a
+        duplicate fact (the writer's own status is reported back
+        unchanged), 'unmarked' is a pure duplicate no-op, and
+        'hypothesis' no-ops with a hint to attest 'disputed' if the
+        caller actually checked and the value failed. The same
+        applies against a pending challenger. A new value never
+        inherits the old row's status or its attestations."""
+        if verification not in VERIFICATION_VALUES:
+            raise ValueError(
+                f"verification must be one of {VERIFICATION_VALUES}, "
+                f"got {verification!r}")
         valid_from = valid_from if valid_from is not None else _now()
         resolved = self._resolve_entity_id(subject)
         subject_created = resolved is None
@@ -607,17 +704,21 @@ class Mirsad:
             (sid, predicate),
         ).fetchone()
 
-        if old and old["object_text"] == object_text:
-            return {
-                "fact_id": old["id"],
-                "superseded_fact_id": None,
-                "conflict_opened": None,
-                "linked_object_id": old["object_id"],
-                "backfilled_links": 0,
-                "duplicate": True,
-            }
+        status_change = bool(
+            old and old["object_text"] == object_text
+            and old["source_agent"] == source_agent
+            and old["verification"] != verification)
+        if old and old["object_text"] == object_text and not status_change:
+            # Same value: duplicate — except the same agent changing
+            # only the status, which falls through and supersedes so
+            # the timeline keeps the audit trail. A different agent
+            # who verified the value attests it (no conflict: the
+            # agents agree); the response still reports the WRITER's
+            # verification, which an attestation never overwrites.
+            return self._same_value_result(
+                old, source_agent, verification, source_ref)
 
-        cand = self.db.execute(
+        cand = None if status_change else self.db.execute(
             """SELECT * FROM facts WHERE subject_id=? AND predicate=?
                AND valid_to IS NULL AND pending=1 AND object_text=?
                ORDER BY recorded_at DESC LIMIT 1""",
@@ -628,15 +729,13 @@ class Mirsad:
                 "SELECT id FROM conflicts WHERE new_fact_id=? AND status='open'",
                 (cand["id"],),
             ).fetchone()
-            return {
-                "fact_id": cand["id"],
-                "superseded_fact_id": None,
-                "conflict_opened": conf["id"] if conf else None,
-                "linked_object_id": cand["object_id"],
-                "backfilled_links": 0,
-                "duplicate": True,
-                "pending": True,
-            }
+            # Same-value against a pending challenger attests the
+            # CHALLENGER row (that is the value being confirmed),
+            # so the owner sees the support when ruling.
+            return self._same_value_result(
+                cand, source_agent, verification, source_ref,
+                conflict_opened=conf["id"] if conf else None,
+                pending=True)
 
         self._bump()
         ep_id = self._add_episode(source_agent, episode or f"{subject} {predicate} {object_text}", source_ref) \
@@ -645,7 +744,7 @@ class Mirsad:
         superseded = None
         conflict_id = None
         pending = 0
-        if old and old["object_text"] != object_text:
+        if old:
             if old["source_agent"] != source_agent:
                 # Cross-agent challenge: the standing value keeps
                 # currency; the challenger waits as a pending candidate.
@@ -658,9 +757,12 @@ class Mirsad:
                         predicate,
                         old["id"],
                         None,  # filled below after insert of the new fact
-                        f"{old['source_agent']} recorded '{old['object_text']}'; "
-                        f"{source_agent} proposes '{object_text}'. The standing "
-                        f"value stays current until the owner rules.",
+                        f"{old['source_agent']} recorded '{old['object_text']}' "
+                        f"[{old['verification']}]; {source_agent} proposes "
+                        f"'{object_text}' [{verification}]. The standing "
+                        f"value stays current until the owner rules — "
+                        f"verification is writer-claimed and never "
+                        f"auto-wins.",
                         _now(),
                     ),
                 )
@@ -684,11 +786,22 @@ class Mirsad:
 
         cur = self.db.execute(
             """INSERT INTO facts(subject_id, predicate, object_text, object_id, valid_from,
-               recorded_at, source_agent, episode_id, confidence, pending)
-               VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (sid, predicate, object_text, oid, valid_from, _now(), source_agent, ep_id, confidence, pending),
+               recorded_at, source_agent, episode_id, confidence, pending,
+               verification)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (sid, predicate, object_text, oid, valid_from, _now(), source_agent, ep_id, confidence, pending, verification),
         )
         new_id = cur.lastrowid
+        if superseded is not None and status_change:
+            # Same value, writer upgraded its own status: the
+            # attestations were about this value, so they follow it
+            # to the new row (created_at preserved — they were made
+            # when they were made). A different-value supersession
+            # leaves them on the historical row: nobody attested
+            # the new value.
+            self.db.execute(
+                "UPDATE attestations SET fact_id=? WHERE fact_id=?",
+                (new_id, superseded))
         if conflict_id:
             self.db.execute(
                 "UPDATE conflicts SET new_fact_id=? WHERE id=?", (new_id, conflict_id)
@@ -710,7 +823,155 @@ class Mirsad:
             "linked_object_id": oid,
             "backfilled_links": backfilled,
             "pending": bool(pending),
+            "verification": verification,
         }
+
+    # ---------- cross-agent attestations (#13 follow-up) ----------
+
+    @staticmethod
+    def _empty_attestations() -> dict:
+        return {"verified": 0, "disputed": 0,
+                "verified_by": [], "disputed_by": []}
+
+    def _attestations_for(self, fact_ids) -> dict[int, dict]:
+        """Latest-stance-per-agent summaries for many facts in ONE
+        query: {fact_id: {verified, disputed, verified_by,
+        disputed_by}}, counts being distinct agents by their latest
+        row. Every requested id is present (empty summary when
+        nobody attested), so batch callers never special-case."""
+        ids = list(dict.fromkeys(fact_ids))
+        out = {i: self._empty_attestations() for i in ids}
+        if not ids:
+            return out
+        marks = ",".join("?" * len(ids))
+        rows = self.db.execute(
+            f"""SELECT fact_id, agent, status FROM (
+                    SELECT fact_id, agent, status,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY fact_id, agent
+                               ORDER BY created_at DESC, id DESC) AS rn
+                    FROM attestations WHERE fact_id IN ({marks}))
+                WHERE rn = 1 ORDER BY fact_id, agent""",
+            ids).fetchall()
+        for r in rows:
+            summary = out[r["fact_id"]]
+            if r["status"] in ATTESTATION_VALUES:
+                summary[r["status"]] += 1
+                summary[f"{r['status']}_by"].append(r["agent"])
+        return out
+
+    def _insert_attestation(self, fact_id: int, agent: str, status: str,
+                            source_ref: str | None,
+                            note: str | None) -> tuple[int, bool]:
+        """Append one stance WITHOUT committing (callers own the
+        transaction). An identical retry — same agent, status,
+        source_ref and note as that agent's latest row — is an
+        idempotent no-op returning (existing_id, True): agents
+        retry writes, and a duplicate row would fake a second
+        check. A changed stance appends; history is never edited."""
+        source_ref = source_ref or None
+        note = note or None
+        latest = self.db.execute(
+            """SELECT id, status, source_ref, note FROM attestations
+               WHERE fact_id=? AND agent=?
+               ORDER BY created_at DESC, id DESC LIMIT 1""",
+            (fact_id, agent)).fetchone()
+        if latest and latest["status"] == status \
+                and latest["source_ref"] == source_ref \
+                and latest["note"] == note:
+            return latest["id"], True
+        cur = self.db.execute(
+            """INSERT INTO attestations(fact_id, agent, status,
+                   source_ref, note, created_at)
+               VALUES (?,?,?,?,?,?)""",
+            (fact_id, agent, status, source_ref, note, _now()))
+        return cur.lastrowid, False
+
+    def _same_value_result(self, row, source_agent: str,
+                           verification: str,
+                           source_ref: str | None,
+                           conflict_opened=None,
+                           pending: bool = False) -> dict:
+        """Response for a same-value remember_fact against an
+        existing row (standing or pending challenger). Cross-agent
+        'verified' attests; 'unmarked' is a pure duplicate;
+        'hypothesis' records nothing and hints at attest_fact.
+        The writer's own verification is always what is reported."""
+        result = {
+            "fact_id": row["id"],
+            "superseded_fact_id": None,
+            "conflict_opened": conflict_opened,
+            "linked_object_id": row["object_id"],
+            "backfilled_links": 0,
+            "duplicate": True,
+            "verification": row["verification"],
+        }
+        if pending:
+            result["pending"] = True
+        if row["source_agent"] == source_agent:
+            return result
+        if verification == "verified":
+            att_id, _dup = self._insert_attestation(
+                row["id"], source_agent, "verified", source_ref, None)
+            if not _dup:
+                self._bump()
+                self.db.commit()
+            result["attestation_id"] = att_id
+            result["attested"] = "verified"
+        elif verification == "hypothesis":
+            result["hint"] = (
+                "same value already recorded; a hypothesis claim "
+                "records nothing. If you checked this value and it "
+                "failed, call attest_fact with status 'disputed' "
+                "instead; if you checked and it held, re-write "
+                "with verification 'verified' to attest it.")
+        return result
+
+    def attest_fact(self, fact_id: int, agent: str, status: str,
+                    source_ref: str = "", note: str = "") -> dict:
+        """Record one agent's stance on another agent's fact:
+        'verified' (checked, it held) or 'disputed' (checked, it
+        failed). Append-only — a later stance by the same agent
+        supersedes their earlier one for counting, history stays.
+        Pending challengers and historical rows are attestable
+        (support/opposition is exactly what the owner needs when
+        ruling, and history keeps its audit trail). A dispute alone
+        opens no conflict and nothing auto-wins: attestations are
+        information for the owner, never a system verdict. One
+        transaction, like remember_fact."""
+        try:
+            if status not in ATTESTATION_VALUES:
+                raise ValueError(
+                    f"status must be one of {ATTESTATION_VALUES}, "
+                    f"got {status!r}")
+            fact = self.db.execute(
+                "SELECT id, source_agent FROM facts WHERE id=?",
+                (fact_id,)).fetchone()
+            if fact is None:
+                raise ValueError(f"no fact with id {fact_id}")
+            if fact["source_agent"] == agent:
+                raise ValueError(
+                    "an agent cannot attest its own fact; the writer "
+                    "changes its claim by re-writing the value with "
+                    "a new verification status (status-upgrade "
+                    "supersession), and attestations are for other "
+                    "agents who checked it")
+            att_id, duplicate = self._insert_attestation(
+                fact_id, agent, status, source_ref, note)
+            if not duplicate:
+                self._bump()
+                self.db.commit()
+            return {
+                "fact_id": fact_id,
+                "attestation_id": att_id,
+                "agent": agent,
+                "status": status,
+                "duplicate": duplicate,
+                "attestations": self._attestations_for([fact_id])[fact_id],
+            }
+        except Exception:
+            self.db.rollback()
+            raise
 
     def current_fact(self, subject: str, predicate: str) -> dict | None:
         subject = self.resolve_subject(subject) or subject
@@ -722,7 +983,10 @@ class Mirsad:
                ORDER BY f.recorded_at DESC LIMIT 1""",
             (subject, predicate),
         ).fetchone()
-        return self._fact_dict(row) if row else None
+        if not row:
+            return None
+        return self._fact_dict(
+            row, self._attestations_for([row["id"]])[row["id"]])
 
     def fact_at(self, subject: str, predicate: str, at: float) -> dict | None:
         """What was true at time `at` (world time), per current knowledge.
@@ -739,7 +1003,10 @@ class Mirsad:
                ORDER BY f.recorded_at DESC LIMIT 1""",
             (subject, predicate, at, at),
         ).fetchone()
-        return self._fact_dict(row) if row else None
+        if not row:
+            return None
+        return self._fact_dict(
+            row, self._attestations_for([row["id"]])[row["id"]])
 
     def timeline(self, subject: str) -> list[dict]:
         subject = self.resolve_subject(subject) or subject
@@ -749,7 +1016,8 @@ class Mirsad:
                WHERE e.name=? ORDER BY f.valid_from, f.recorded_at""",
             (subject,),
         ).fetchall()
-        return [self._fact_dict(r) for r in rows]
+        summaries = self._attestations_for([r["id"] for r in rows])
+        return [self._fact_dict(r, summaries[r["id"]]) for r in rows]
 
     def subject_brief(self, subject: str) -> dict:
         """Everything known about one subject, in one call: standing
@@ -788,8 +1056,15 @@ class Mirsad:
             "timeline": history,
         }
 
-    def _fact_dict(self, row: sqlite3.Row) -> dict:
+    def _fact_dict(self, row: sqlite3.Row,
+                   attestations: dict | None = None) -> dict:
+        # Batch callers pass the _attestations_for summary; a caller
+        # without one gets the empty summary rather than a query per
+        # row (the summary is information, never a ranking input).
         pending = bool(row["pending"]) if "pending" in row.keys() else False
+        verification = (row["verification"]
+                        if "verification" in row.keys() else None) \
+            or "unmarked"
         return {
             "id": row["id"],
             "subject": row["subject"],
@@ -801,6 +1076,9 @@ class Mirsad:
             "expired_at": fmt_ts(row["expired_at"]),
             "source_agent": row["source_agent"],
             "confidence": row["confidence"],
+            "verification": verification,
+            "attestations": attestations
+            if attestations is not None else self._empty_attestations(),
             "pending": pending,
             "currently_valid": row["valid_to"] is None and not pending,
         }
@@ -1022,16 +1300,39 @@ class Mirsad:
         rows = self.db.execute(
             "SELECT * FROM conflicts WHERE status='open' ORDER BY created_at"
         ).fetchall()
-        return [
-            {
+        # Both sides' verification AND attestation summaries, looked
+        # up live (not frozen into the detail prose) so the owner
+        # rules with them. Information only — neither ever
+        # auto-wins (#13).
+        summaries = self._attestations_for(
+            [fid for r in rows
+             for fid in (r["old_fact_id"], r["new_fact_id"])
+             if fid is not None])
+        out = []
+        for r in rows:
+            def _ver(fact_id):
+                if fact_id is None:
+                    return None
+                row = self.db.execute(
+                    "SELECT verification FROM facts WHERE id=?",
+                    (fact_id,)).fetchone()
+                return row["verification"] if row else None
+            out.append({
                 "id": r["id"],
                 "subject": r["subject"],
                 "predicate": r["predicate"],
                 "detail": r["detail"],
                 "created_at": fmt_ts(r["created_at"]),
-            }
-            for r in rows
-        ]
+                "standing_fact_id": r["old_fact_id"],
+                "challenger_fact_id": r["new_fact_id"],
+                "standing_verification": _ver(r["old_fact_id"]),
+                "challenger_verification": _ver(r["new_fact_id"]),
+                "standing_attestations": summaries.get(
+                    r["old_fact_id"], self._empty_attestations()),
+                "challenger_attestations": summaries.get(
+                    r["new_fact_id"], self._empty_attestations()),
+            })
+        return out
 
     def resolve_conflict(self, conflict_id: int, resolution: str,
                          winner: str = "standing") -> dict:
@@ -1198,7 +1499,10 @@ class Mirsad:
     # ---------- recall (hybrid: FTS + graph neighbours) ----------
 
     def fact_provenance(self, fact_id: int) -> dict | None:
-        """Read a single non-pending fact and its raw source, if recorded."""
+        """Read a single non-pending fact, its raw source if
+        recorded, and its full attestation history (every stance
+        ever appended, oldest first — the summary counts only each
+        agent's latest)."""
         row = self.db.execute(
             """SELECT f.*, e.name AS subject, ep.source_ref,
                       ep.content AS source_content
@@ -1207,8 +1511,19 @@ class Mirsad:
                WHERE f.id=? AND f.pending=0""", (fact_id,)).fetchone()
         if row is None:
             return None
-        return {**self._fact_dict(row), "source_ref": row["source_ref"],
-                "source_content": row["source_content"]}
+        history = [{
+            "id": a["id"], "agent": a["agent"], "status": a["status"],
+            "source_ref": a["source_ref"], "note": a["note"],
+            "created_at": fmt_ts(a["created_at"]),
+        } for a in self.db.execute(
+            """SELECT id, agent, status, source_ref, note, created_at
+               FROM attestations WHERE fact_id=?
+               ORDER BY created_at, id""", (fact_id,))]
+        return {**self._fact_dict(
+                    row, self._attestations_for([fact_id])[fact_id]),
+                "source_ref": row["source_ref"],
+                "source_content": row["source_content"],
+                "attestation_history": history}
 
     def recall(self, query: str, limit: int = 10, *, compact: bool = False,
                subject_prefix: str | None = None) -> dict:
@@ -1287,10 +1602,12 @@ class Mirsad:
                 if h["kind"] == "fact" and any(
                     h["title"].startswith(name + " ") for name in scoped)
             ]
+        summaries = self._attestations_for([f["id"] for f in facts])
         result = {
             "query": query[:200],
             "text_hits": [{"kind": h["kind"], "title": h["title"], "body": h["body"]} for h in hits],
-            "facts": [self._fact_dict(f) for f in facts],
+            "facts": [self._fact_dict(f, summaries[f["id"]])
+                      for f in facts],
             "decisions": decisions,
         }
         if prefix_norm:
@@ -1384,10 +1701,14 @@ class Mirsad:
         entities = self.db.execute(
             "SELECT id, name, type FROM entities ORDER BY id").fetchall()
         current_facts = self.db.execute(
-            """SELECT subject_id, predicate, object_text, source_agent,
-                      valid_from FROM facts
+            """SELECT id, subject_id, predicate, object_text,
+                      source_agent, valid_from, verification FROM facts
                WHERE valid_to IS NULL AND pending=0
                ORDER BY recorded_at""").fetchall()
+        # Attestation COUNTS only on the graph (edges + node
+        # detail): who attested is provenance, not map decoration.
+        summaries = self._attestations_for(
+            [f["id"] for f in current_facts])
         facts_by_subject: dict[int, list] = {}
         for f in current_facts:
             facts_by_subject.setdefault(f["subject_id"], []).append(f)
@@ -1411,7 +1732,13 @@ class Mirsad:
             if not light:
                 details[nid] = {
                     "kind": "entity", "title": e["name"], "sub": e["type"],
-                    "facts": [dict(f) for f in facts_by_subject.get(e["id"], [])],
+                    "facts": [
+                        {**{k: f[k] for k in f.keys() if k != "id"},
+                         "attested_verified":
+                             summaries[f["id"]]["verified"],
+                         "attested_disputed":
+                             summaries[f["id"]]["disputed"]}
+                        for f in facts_by_subject.get(e["id"], [])],
                     "decisions": dec_titles.get(e["id"], []),
                     "timeline_count": timeline_counts.get(e["id"], 0),
                 }
@@ -1460,10 +1787,20 @@ class Mirsad:
                     details[target]["facts"].append(
                         {"subject": f["subject"], "predicate": f["predicate"],
                          "source_agent": f["source_agent"],
-                         "valid_from": f["valid_from"]})
+                         "valid_from": f["valid_from"],
+                         "verification": f["verification"],
+                         "attested_verified":
+                             summaries[f["id"]]["verified"],
+                         "attested_disputed":
+                             summaries[f["id"]]["disputed"]})
             edges.append({"source": ent_node[f["subject"]], "target": target,
                           "label": f["predicate"], "kind": "fact",
-                          "by": f["source_agent"], "at": f["valid_from"]})
+                          "by": f["source_agent"], "at": f["valid_from"],
+                          "verification": f["verification"],
+                          "attested_verified":
+                              summaries[f["id"]]["verified"],
+                          "attested_disputed":
+                              summaries[f["id"]]["disputed"]})
 
         open_conflicts = self.open_conflicts()
         conflicted = {ent_node[c["subject"]] for c in open_conflicts
@@ -1499,10 +1836,12 @@ class Mirsad:
             if not row:
                 return None
             facts = self.db.execute(
-                """SELECT predicate, object_text, source_agent, valid_from
+                """SELECT id, predicate, object_text, source_agent,
+                          valid_from, verification
                    FROM facts WHERE subject_id=? AND valid_to IS NULL
                    AND pending=0
                    ORDER BY recorded_at""", (num,)).fetchall()
+            summaries = self._attestations_for([f["id"] for f in facts])
             decs = self.db.execute(
                 """SELECT d.title FROM decisions d
                    JOIN decision_entities de ON de.decision_id = d.id
@@ -1513,7 +1852,11 @@ class Mirsad:
                 (num,)).fetchone()["c"]
             return {
                 "kind": "entity", "title": row["name"], "sub": row["type"],
-                "facts": [dict(f) for f in facts],
+                "facts": [
+                    {**{k: f[k] for k in f.keys() if k != "id"},
+                     "attested_verified": summaries[f["id"]]["verified"],
+                     "attested_disputed": summaries[f["id"]]["disputed"]}
+                    for f in facts],
                 "decisions": [d["title"] for d in decs],
                 "timeline_count": timeline_count,
             }
@@ -1564,13 +1907,23 @@ class Mirsad:
             if d["superseded_by"]:
                 lines.append(f"- استُبدل بالقرار رقم {d['superseded_by']}")
         lines.append("\n## الحقائق الحالية")
-        for row in self.db.execute(
+        rows = self.db.execute(
             """SELECT f.*, e.name AS subject FROM facts f JOIN entities e ON e.id=f.subject_id
                WHERE f.valid_to IS NULL AND f.pending=0 ORDER BY e.name, f.predicate"""
-        ).fetchall():
-            f = self._fact_dict(row)
+        ).fetchall()
+        summaries = self._attestations_for([r["id"] for r in rows])
+        for row in rows:
+            f = self._fact_dict(row, summaries[row["id"]])
+            mark = (f" [{f['verification']}]"
+                    if f["verification"] != "unmarked" else "")
+            att = f["attestations"]
+            stances = ([f"{a} ✓" for a in att["verified_by"]]
+                       + [f"{a} ✗" for a in att["disputed_by"]])
+            attested = (f" (attested: {', '.join(stances)})"
+                        if stances else "")
             lines.append(
-                f"- {f['subject']} — {f['predicate']}: {f['object']} "
+                f"- {f['subject']} — {f['predicate']}: {f['object']}{mark}"
+                f"{attested} "
                 f"(من {f['valid_from']}، سجّلها {f['source_agent']})"
             )
         conf = self.open_conflicts()
@@ -1626,6 +1979,17 @@ class Mirsad:
                 self._norm(f["predicate"])) in exact
         }
 
+        # Attestations go when their fact goes, or when the
+        # attester / reference / note itself matches a term (a note
+        # quoting the purged subject must not survive it).
+        attestations = db.execute(
+            "SELECT id, fact_id, agent, source_ref, note"
+            " FROM attestations").fetchall()
+        bad_attestations = {
+            a["id"] for a in attestations
+            if a["fact_id"] in bad_facts
+            or hit(a["agent"], a["source_ref"] or "", a["note"] or "")}
+
         decisions = db.execute(
             "SELECT id, title, description, episode_id, fts_rowid"
             " FROM decisions").fetchall()
@@ -1671,6 +2035,7 @@ class Mirsad:
                   "decision_items": len(bad_items),
                   "episodes": len(bad_episodes),
                   "conflicts": len(bad_conflicts),
+                  "attestations": len(bad_attestations),
                   "search_index": len(bad_index),
                   "dry_run": dry_run}
         if dry_run:
@@ -1696,6 +2061,7 @@ class Mirsad:
 
         delete("search_index", "rowid", bad_index)
         delete("conflicts", "id", bad_conflicts)
+        delete("attestations", "id", bad_attestations)
         delete("facts", "id", bad_facts)
         delete("decision_items", "id", bad_items)
         delete("decision_entities", "entity_id", bad_entities)
@@ -1725,13 +2091,15 @@ class Mirsad:
             "decisions": q("SELECT COUNT(*) FROM decisions"),
             "episodes": q("SELECT COUNT(*) FROM episodes"),
             "open_conflicts": q("SELECT COUNT(*) FROM conflicts WHERE status='open'"),
+            "attestations": q("SELECT COUNT(*) FROM attestations"),
             # Discovery (#10): which agent IDs are already in use, so a
             # new seat reuses its identity instead of inventing a variant.
             "agents": sorted({
                 r[0] for r in self.db.execute(
                     "SELECT source_agent FROM facts "
                     "UNION SELECT source_agent FROM episodes "
-                    "UNION SELECT made_by FROM decisions")
+                    "UNION SELECT made_by FROM decisions "
+                    "UNION SELECT agent FROM attestations")
                 if r[0]
             }),
         }

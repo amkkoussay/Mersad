@@ -62,6 +62,18 @@ they can read and write: Claude, ChatGPT, or any MCP client.
   pending candidate until the owner's ruling decides which value stands.
   Nothing is silently lost, and a machine's version never wins by
   arriving later.
+- **Writer-claimed verification** — a fact can be marked `verified`
+  (checked against a source/observation) or `hypothesis` (inference or
+  guess); unmarked means no claim. The system records the claim, never
+  adjudicates truth, and status never auto-wins a conflict — the owner
+  sees both sides' marks when ruling.
+- **Cross-agent attestations** — another agent who checked a fact can
+  attest it `verified` or `disputed` (`attest_fact`, or automatically
+  by re-writing the same value as `verified`). Append-only, each
+  agent counted once by their latest stance, shown on fact reads and
+  both sides of a conflict. Attestations are information for the
+  owner — no score, no threshold, no auto-win, and a dispute alone
+  opens no conflict.
 - **Live graph viewer** — open the local page and watch the memory as a
   living network (entities, decisions, values, edges) while agents write;
   click any node to read its story.
@@ -165,7 +177,7 @@ Visually, all of the above are tables in one SQLite file:
 
 ```mermaid
 flowchart LR
-    A["AI agents<br/>Claude - ChatGPT - any MCP client"] -->|"remember_fact - record_decision"| S["MIRSAD MCP server<br/>15 tools"]
+    A["AI agents<br/>Claude - ChatGPT - any MCP client"] -->|"remember_fact - record_decision"| S["MIRSAD MCP server<br/>16 tools"]
     S --> F[("Bi-temporal facts<br/>invalidated, never deleted")]
     S --> D[("Decision units<br/>reason - evidence - rejected alternatives - outcome")]
     S --> E[("Episodes<br/>raw provenance")]
@@ -184,7 +196,7 @@ python3 -m venv .venv && .venv/bin/pip install "mcp[cli]<2"
 MIRSAD_TRANSPORT=streamable-http MIRSAD_DB=~/mirsad.db .venv/bin/python -m mirsad.mcp_server
 
 # Or via the command line
-.venv/bin/python -m mirsad.cli --db ~/mirsad.db fact "Project" cache_backend Redis --agent agent-a
+.venv/bin/python -m mirsad.cli --db ~/mirsad.db fact "Project" cache_backend Redis --agent agent-a --verification verified
 .venv/bin/python -m mirsad.cli --db ~/mirsad.db why Redis
 .venv/bin/python -m mirsad.cli --db ~/mirsad.db export
 .venv/bin/python -m mirsad.cli --db ~/mirsad.db export --format json  # export decisions as JSON for other tools
@@ -193,9 +205,14 @@ MIRSAD_TRANSPORT=streamable-http MIRSAD_DB=~/mirsad.db .venv/bin/python -m mirsa
 .venv/bin/python -m mirsad.cli --db ~/mirsad.db resolve 3 --winner challenger --resolution "Owner ruling: B is correct"  # owner only: apply a ruling
 ```
 
-The fifteen MCP tools: `remember_fact`, `current_fact`, `fact_at`, `timeline`, `subject_brief`, `record_decision`, `record_outcome`, `add_alias`, `why`, `recall`, `list_subjects`, `fact_provenance`, `open_conflicts`, `memory_stats`, `version_info`.
+The sixteen MCP tools: `remember_fact`, `attest_fact`, `current_fact`, `fact_at`, `timeline`, `subject_brief`, `record_decision`, `record_outcome`, `add_alias`, `why`, `recall`, `list_subjects`, `fact_provenance`, `open_conflicts`, `memory_stats`, `version_info`.
 
-`recall` accepts `compact=true` to reduce repetition of facts and their sources; the full view remains the default. Use `fact_provenance` with a fact ID to retrieve its source when needed.
+`remember_fact` accepts `verification` (`verified` / `hypothesis` /
+`unmarked`, default `unmarked`); the CLI mirrors it as
+`fact --verification`. A different agent re-writing the same value as
+`verified` attests the standing fact instead of duplicating it;
+`attest_fact(fact_id, agent, status)` records a `verified`/`disputed`
+stance explicitly (CLI: `attest FACT_ID --agent X --status disputed`). `recall` accepts `compact=true` to reduce repetition of facts and their sources; the full view remains the default. Use `fact_provenance` with a fact ID to retrieve its source when needed.
 
 ## Live memory map (local version)
 

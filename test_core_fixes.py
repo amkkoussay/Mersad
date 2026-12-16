@@ -185,7 +185,7 @@ check("why ranks the fuller match first",
 
 # ---------- schema ----------
 m = fresh()
-check("schema version is 3", m.version_info()["schema_version"] == 3)
+check("schema version is 5", m.version_info()["schema_version"] == 5)
 
 print()
 if FAILED:

@@ -1,13 +1,14 @@
 """MIRSAD command line — the same operations the MCP tools expose.
 
 Examples:
-    python -m mirsad.cli --db ~/mirsad.db fact "Project X" uses_cache Redis --agent agent-a
+    python -m mirsad.cli --db ~/mirsad.db fact "Project X" uses_cache Redis --agent agent-a --verification verified
     python -m mirsad.cli --db ~/mirsad.db why Redis
     python -m mirsad.cli --db ~/mirsad.db export > DECISIONS.md
     python -m mirsad.cli --db ~/mirsad.db export --format json > decisions.json
     python -m mirsad.cli --db ~/mirsad.db conflicts
     python -m mirsad.cli --db ~/mirsad.db fact-at "Project X" deadline 2026-12-01
     python -m mirsad.cli --db ~/mirsad.db resolve 3 --winner challenger --resolution "Owner ruling: B is correct"
+    python -m mirsad.cli --db ~/mirsad.db attest 7 --agent agent-b --status disputed --note "checked the docs"
 """
 
 from __future__ import annotations
@@ -28,6 +29,28 @@ def main() -> None:
     f.add_argument("predicate")
     f.add_argument("value")
     f.add_argument("--agent", default="user")
+    f.add_argument("--verification",
+                   choices=["verified", "hypothesis", "unmarked"],
+                   default="unmarked",
+                   help="writer-claimed status: verified = checked "
+                        "against a source/observation, hypothesis = "
+                        "inference/guess, unmarked = no claim (default)")
+
+    at = sub.add_parser(
+        "attest",
+        help="record a checked stance on another agent's fact "
+             "(verified = checked, it held; disputed = checked, "
+             "it failed)")
+    at.add_argument("fact_id", type=int,
+                    help="id of the fact, as shown by timeline/recall")
+    at.add_argument("--agent", required=True,
+                    help="your agent name (cannot be the fact's writer)")
+    at.add_argument("--status", choices=["verified", "disputed"],
+                    required=True)
+    at.add_argument("--ref", default="",
+                    help="provenance pointer for the check")
+    at.add_argument("--note", default="",
+                    help="short note on what was checked/found")
 
     c = sub.add_parser("current")
     c.add_argument("subject")
@@ -95,7 +118,13 @@ def main() -> None:
     m = Mirsad(args.db)
 
     if args.cmd == "fact":
-        out = m.remember_fact(args.subject, args.predicate, args.value, source_agent=args.agent)
+        out = m.remember_fact(args.subject, args.predicate, args.value, source_agent=args.agent, verification=args.verification)
+    elif args.cmd == "attest":
+        try:
+            out = m.attest_fact(args.fact_id, args.agent, args.status,
+                                source_ref=args.ref, note=args.note)
+        except ValueError as e:
+            p.error(str(e))
     elif args.cmd == "current":
         out = m.current_fact(args.subject, args.predicate)
     elif args.cmd == "fact-at":
