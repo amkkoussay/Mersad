@@ -2066,12 +2066,26 @@ class Mirsad:
             bad_index |= {r["fts_rowid"] for r in rows
                           if r["id"] in bad and r["fts_rowid"]}
 
+        # Rule outcomes go when their rule entity goes (rule_id is NOT
+        # NULL, so the row cannot outlive its rule — leaving it would
+        # raise a foreign-key error when the entity is deleted), or when
+        # the outcome's own ref/evidence text matches a term. decision_id
+        # is nullable and is handled in the delete pass below.
+        rule_outcome_rows = db.execute(
+            "SELECT id, rule_id, decision_id, ref, evidence"
+            " FROM rule_outcomes").fetchall()
+        bad_rule_outcomes = {
+            o["id"] for o in rule_outcome_rows
+            if o["rule_id"] in bad_entities
+            or hit(o["ref"] or "", o["evidence"] or "")}
+
         counts = {"entities": len(bad_entities), "facts": len(bad_facts),
                   "decisions": len(bad_decisions),
                   "decision_items": len(bad_items),
                   "episodes": len(bad_episodes),
                   "conflicts": len(bad_conflicts),
                   "attestations": len(bad_attestations),
+                  "rule_outcomes": len(bad_rule_outcomes),
                   "search_index": len(bad_index),
                   "dry_run": dry_run}
         if dry_run:
@@ -2098,6 +2112,11 @@ class Mirsad:
         delete("search_index", "rowid", bad_index)
         delete("conflicts", "id", bad_conflicts)
         delete("attestations", "id", bad_attestations)
+        # Rule outcomes reference entities(id) (NOT NULL) and decisions(id):
+        # delete the matched ones, and null any surviving outcome's link to
+        # a decision being deleted, before those rows go (FKs are on).
+        delete("rule_outcomes", "id", bad_rule_outcomes)
+        nullify("rule_outcomes", "decision_id", bad_decisions)
         delete("facts", "id", bad_facts)
         delete("decision_items", "id", bad_items)
         delete("decision_entities", "entity_id", bad_entities)
@@ -2116,7 +2135,7 @@ class Mirsad:
         db.commit()
         return counts
 
-    # ---------- rule ledger (v4) ----------
+    # ---------- rule ledger (v6) ----------
 
     def record_rule_outcome(self, rule: str, verdict: str, recorded_by: str,
                             ref: str | None = None, count: int = 1,
@@ -2157,9 +2176,16 @@ class Mirsad:
         its false share is >= review_false_share over >= review_min judged
         findings, or when its last stale_after outcomes hold no true one.
         Read-only: the owner selects or rejects."""
+        # A rule belongs in the ledger if it has any recorded outcome OR an
+        # open challenge against it — a rule challenged before any outcome
+        # is recorded must still surface, so the owner sees it waiting.
         rows = self.db.execute(
             """SELECT e.id, e.name FROM entities e
-               WHERE EXISTS (SELECT 1 FROM rule_outcomes o WHERE o.rule_id = e.id)
+               WHERE EXISTS (SELECT 1 FROM rule_outcomes o
+                             WHERE o.rule_id = e.id)
+                  OR EXISTS (SELECT 1 FROM conflicts c
+                             WHERE c.subject = e.name AND c.status = 'open'
+                             AND c.detail LIKE 'Rule challenge:%')
                ORDER BY e.name""").fetchall()
         out = []
         for r in rows:

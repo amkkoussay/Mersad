@@ -107,5 +107,32 @@ check("v3 database migrates to v6", mig._stored_schema_version(mig.db) == 6 and 
 check("migration keeps existing facts", mig.current_fact("x", "y")["object"] == "z")
 check("migration is a no-op the second time", Mirsad(os.path.join(d, "copy.db"))._stored_schema_version(mig.db) == 6)
 
+# ---------- purge of a rule that has outcomes (foreign-key regression) ----------
+# rule_outcomes.rule_id is NOT NULL REFERENCES entities(id); purging the rule
+# used to crash with a foreign-key error because its outcomes were left behind.
+pm = fresh()
+pm.record_rule_outcome(R1, "true_red", "claude", count=1)
+pm.record_rule_outcome(R1, "artefact", "claude", count=1)
+purged = pm.purge_matching(terms=["render-vs-collision"], dry_run=False)
+check("purge of a rule with outcomes does not raise and counts them",
+      purged["rule_outcomes"] == 2)
+check("purge removes the rule entity and its outcomes",
+      pm.db.execute("SELECT COUNT(*) FROM rule_outcomes").fetchone()[0] == 0
+      and pm.db.execute("SELECT COUNT(*) FROM entities WHERE name=?",
+                        (R1,)).fetchone()[0] == 0)
+
+# ---------- a rule challenged before any outcome still shows in rule_health ----------
+cr = fresh()
+cr.remember_fact(R2, "threshold", "0.6", "claude")  # rule entity + standing fact
+ch = cr.challenge_rule(R2, "threshold", "0.8", "chatgpt",
+                       "edge over 0.6 seen in ticket 20")
+rh = cr.rule_health(prefix="MY-LONDON:rule:")
+names = [r["rule"] for r in rh["rules"]]
+check("challenged rule with no outcomes appears in rule_health", R2 in names)
+row = next((r for r in rh["rules"] if r["rule"] == R2), None)
+check("that rule is flagged for review with its open challenge, judged 0",
+      row is not None and row["review"] is True and row["judged"] == 0
+      and ch["conflict_id"] in row["open_conflicts"], str(row))
+
 print(f"\n{len(FAILED)} failed" if FAILED else "\nall passed")
 sys.exit(1 if FAILED else 0)
