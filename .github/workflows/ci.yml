@@ -17,7 +17,7 @@ jobs:
       - name: Lint (ruff, default ruleset)
         run: |
           .venv/bin/pip install ruff
-          .venv/bin/ruff check mirsad/ demo.py test_graph.py test_mcp.py test_hardening.py test_recall_like.py test_recall_echo.py test_annotations.py test_core_fixes.py test_discovery_namespace.py test_auth_purge.py test_json_export.py test_resolve_owner_only.py test_fact_at.py test_verification.py test_attestations.py
+          .venv/bin/ruff check mirsad/ demo.py test_graph.py test_mcp.py test_hardening.py test_recall_like.py test_recall_echo.py test_annotations.py test_core_fixes.py test_discovery_namespace.py test_auth_purge.py test_json_export.py test_resolve_owner_only.py test_fact_at.py test_verification.py test_attestations.py test_rule_ledger.py
       - run: .venv/bin/python demo.py
       - run: .venv/bin/python test_graph.py
       - run: .venv/bin/python test_mcp.py
@@ -35,6 +35,7 @@ jobs:
       - run: .venv/bin/python test_fact_at.py
       - run: .venv/bin/python test_verification.py
       - run: .venv/bin/python test_attestations.py
+      - run: .venv/bin/python test_rule_ledger.py
 
   package:
     runs-on: ubuntu-latest
@@ -66,7 +67,7 @@ jobs:
                       await session.initialize()
                       tools = await session.list_tools()
                       names = [t.name for t in tools.tools]
-                      assert len(names) == 16 and "fact_provenance" in names and "list_subjects" in names and "fact_at" in names and "attest_fact" in names and "resolve_conflict" not in names, names
+                      assert len(names) == 19 and "fact_provenance" in names and "list_subjects" in names and "fact_at" in names and "attest_fact" in names and "rule_health" in names and "record_rule_outcome" in names and "challenge_rule" in names and "resolve_conflict" not in names, names
                       print("packaged command OK:", len(names), "tools")
 
 

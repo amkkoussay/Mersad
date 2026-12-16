@@ -14,12 +14,13 @@ HINTS = ("readOnlyHint", "destructiveHint", "idempotentHint",
          "openWorldHint")
 READ_ONLY_TOOLS = {"current_fact", "timeline", "subject_brief", "why",
                    "recall", "open_conflicts", "memory_stats",
-                   "version_info", "fact_provenance", "list_subjects", "fact_at"}
+                   "version_info", "fact_provenance", "list_subjects",
+                   "fact_at", "rule_health"}
 
 
 def test_all_tools_fully_annotated():
     tools = asyncio.run(mcp.list_tools())
-    assert len(tools) == 16, [t.name for t in tools]
+    assert len(tools) == 19, [t.name for t in tools]
     for t in tools:
         a = t.annotations
         assert a is not None, t.name
@@ -32,4 +33,4 @@ def test_all_tools_fully_annotated():
 
 if __name__ == "__main__":
     test_all_tools_fully_annotated()
-    print("annotations: 16/16 tools fully declared")
+    print("annotations: 19/19 tools fully declared")

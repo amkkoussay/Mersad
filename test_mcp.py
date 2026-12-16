@@ -53,7 +53,7 @@ async def main() -> int:
                 names = {t.name for t in tools.tools}
                 expected = {"remember_fact", "current_fact", "timeline", "record_decision",
                             "record_outcome", "why", "recall", "open_conflicts", "add_alias", "fact_at",
-                            "memory_stats"}
+                            "memory_stats", "record_rule_outcome", "rule_health", "challenge_rule"}
                 print(("PASS" if expected <= names else "FAIL") +
                       f"  tool list exposes all {len(expected)} tools"
                       + ("" if expected <= names else f" — missing {expected - names}"))

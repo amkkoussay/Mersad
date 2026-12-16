@@ -182,8 +182,8 @@ raw.execute("UPDATE meta SET v=3 WHERE k='schema_version'")
 raw.commit()
 raw.close()
 lm = Mirsad(db)
-check("legacy v3 migrates to schema v5, rows unmarked",
-      lm.version_info()["schema_version"] == 5
+check("legacy v3 migrates to schema v6, rows unmarked",
+      lm.version_info()["schema_version"] == 6
       and lm.current_fact("Legacy", "color")["verification"]
       == "unmarked")
 lm.db.close()
@@ -197,7 +197,7 @@ schema = json.dumps(rf.inputSchema)
 check("MCP remember_fact schema carries verification enum",
       '"verified"' in schema and '"hypothesis"' in schema
       and '"unmarked"' in schema, schema[:300])
-check("tool count is 16", len(tools) == 16, str(len(tools)))
+check("tool count is 19", len(tools) == 19, str(len(tools)))
 
 
 async def call_mcp():

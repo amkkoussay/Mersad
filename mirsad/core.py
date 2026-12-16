@@ -173,7 +173,10 @@ def parse_ts(value: str) -> float:
 #   v5: attestations table (cross-agent verified|disputed stances on a
 #       fact, #13 follow-up; additive, no backfill — a fact nobody
 #       else checked simply has no attestation rows).
-SCHEMA_VERSION = 5
+#   v6: rule_outcomes (structured verdicts per rule: how often a rule's
+#       findings were true, artefacts, already known, passed in use...),
+#       read back by rule_health to select and reject rules.
+SCHEMA_VERSION = 6
 
 # Writer-claimed verification states (#13). The system records the
 # claim, never adjudicates truth: 'verified' means the writer checked
@@ -187,6 +190,14 @@ VERIFICATION_VALUES = ("verified", "hypothesis", "unmarked")
 # LATEST stance is the one that counts. Attestations are recorded,
 # never aggregated into a system label, score or auto-win.
 ATTESTATION_VALUES = ("verified", "disputed")
+
+# Verdicts a rule outcome can carry (rule_outcomes.verdict). "True" means
+# the rule found something real; "false" means it flagged what did not
+# matter; the rest are neither (known before, settled by a ruling, open).
+RULE_VERDICTS = ("true_red", "artefact", "threshold", "passed_on_drive",
+                 "live_origin", "ruled", "open")
+RULE_TRUE = ("true_red",)
+RULE_FALSE = ("artefact", "threshold", "passed_on_drive")
 
 
 class Mirsad:
@@ -262,7 +273,32 @@ class Mirsad:
         if self._stored_schema_version(conn) < 5:
             self._migrate_v5(conn)
             self._set_schema_version(conn, 5)
+        if self._stored_schema_version(conn) < 6:
+            self._migrate_v6(conn)
+            self._set_schema_version(conn, 6)
         conn.commit()
+
+    def _migrate_v6(self, conn: sqlite3.Connection) -> None:
+        # A rule ledger: one row per verdict on a rule's findings, so the
+        # owner can see which rules keep finding real faults and which
+        # mostly flag what did not matter. A rule is an entity (type
+        # 'rule'); its threshold and wording are ordinary facts on it.
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS rule_outcomes (
+                id INTEGER PRIMARY KEY,
+                rule_id INTEGER NOT NULL REFERENCES entities(id),
+                verdict TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 1,
+                area_m2 REAL,
+                ref TEXT,
+                evidence TEXT,
+                decision_id INTEGER REFERENCES decisions(id),
+                recorded_by TEXT NOT NULL,
+                recorded_at REAL NOT NULL
+            )""")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_rule_outcomes_rule "
+            "ON rule_outcomes(rule_id, recorded_at)")
 
     def _migrate_v5(self, conn: sqlite3.Connection) -> None:
         # Cross-agent attestations (#13 follow-up). Additive table +
@@ -2080,6 +2116,140 @@ class Mirsad:
         db.commit()
         return counts
 
+    # ---------- rule ledger (v4) ----------
+
+    def record_rule_outcome(self, rule: str, verdict: str, recorded_by: str,
+                            ref: str | None = None, count: int = 1,
+                            area_m2: float | None = None,
+                            evidence: str | None = None,
+                            decision_id: int | None = None) -> dict:
+        """One verdict on a rule's findings (a round, a set, a class of
+        findings). The rule entity (type 'rule') is created on first use.
+        One transaction."""
+        if verdict not in RULE_VERDICTS:
+            raise ValueError(
+                f"verdict must be one of {', '.join(RULE_VERDICTS)}; got {verdict!r}")
+        if count < 1:
+            raise ValueError("count must be >= 1")
+        try:
+            rid = self._resolve_entity_id(rule)
+            if rid is None:
+                rid = self._entity(rule, "rule")
+            self._bump()
+            cur = self.db.execute(
+                """INSERT INTO rule_outcomes(rule_id, verdict, count, area_m2, ref,
+                   evidence, decision_id, recorded_by, recorded_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (rid, verdict, count, area_m2, ref, evidence, decision_id,
+                 recorded_by, _now()))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        return {"outcome_id": cur.lastrowid, "rule": self._entity_name(rid)}
+
+    def rule_health(self, prefix: str | None = None, review_false_share: float = 0.5,
+                    review_min: int = 2, stale_after: int = 3) -> dict:
+        """Per rule: verdict counts, the false share (artefact, threshold,
+        passed in use) and true share among judged findings, the last
+        true finding, how many outcomes since, open conflicts on the rule,
+        its current facts. Worst first. A rule is put up for review when
+        its false share is >= review_false_share over >= review_min judged
+        findings, or when its last stale_after outcomes hold no true one.
+        Read-only: the owner selects or rejects."""
+        rows = self.db.execute(
+            """SELECT e.id, e.name FROM entities e
+               WHERE EXISTS (SELECT 1 FROM rule_outcomes o WHERE o.rule_id = e.id)
+               ORDER BY e.name""").fetchall()
+        out = []
+        for r in rows:
+            if prefix and not r["name"].startswith(prefix):
+                continue
+            oc = self.db.execute(
+                """SELECT verdict, count, area_m2, ref, recorded_at FROM rule_outcomes
+                   WHERE rule_id=? ORDER BY recorded_at, id""", (r["id"],)).fetchall()
+            counts = {v: 0 for v in RULE_VERDICTS}
+            for o in oc:
+                counts[o["verdict"]] += o["count"]
+            t = sum(counts[v] for v in RULE_TRUE)
+            f = sum(counts[v] for v in RULE_FALSE)
+            judged = t + f
+            last_true = None
+            since = len(oc)
+            for i, o in enumerate(oc):
+                if o["verdict"] in RULE_TRUE:
+                    last_true, since = o, len(oc) - i - 1
+            conflicts = [c["id"] for c in self.db.execute(
+                "SELECT id FROM conflicts WHERE subject=? AND status='open'",
+                (r["name"],))]
+            facts = {fr["predicate"]: fr["object_text"] for fr in self.db.execute(
+                """SELECT predicate, object_text FROM facts WHERE subject_id=?
+                   AND valid_to IS NULL AND pending=0""", (r["id"],))}
+            false_share = round(f / judged, 3) if judged else None
+            why = []
+            if judged >= review_min and false_share is not None and false_share >= review_false_share:
+                why.append(f"false share {false_share} over {judged} judged findings")
+            if len(oc) >= stale_after and since >= stale_after:
+                why.append(f"no true finding in the last {since} outcomes")
+            if conflicts:
+                why.append(f"{len(conflicts)} open challenge(s)")
+            out.append({
+                "rule": r["name"], "counts": counts, "judged": judged,
+                "true_share": round(t / judged, 3) if judged else None,
+                "false_share": false_share,
+                "last_true": {"ref": last_true["ref"], "at": fmt_ts(last_true["recorded_at"])} if last_true else None,
+                "outcomes_since_last_true": since,
+                "open_conflicts": conflicts, "facts": facts,
+                "review": bool(why), "why": why,
+            })
+        out.sort(key=lambda x: (not x["review"], -(x["false_share"] or 0), -x["judged"], x["rule"]))
+        return {"rules": out, "verdicts": list(RULE_VERDICTS),
+                "false_verdicts": list(RULE_FALSE), "true_verdicts": list(RULE_TRUE)}
+
+    def challenge_rule(self, rule: str, predicate: str, proposed: str,
+                       agent: str, evidence: str) -> dict:
+        """Propose a change to a rule's standing fact (its threshold,
+        tier, wording) for the owner to rule on, whoever wrote the standing
+        value — remember_fact only opens a conflict across agents, but a
+        rule change always waits for the owner. The proposal is stored
+        pending with a conflict carrying the evidence; resolve_conflict
+        applies the ruling. One transaction."""
+        if not evidence or not evidence.strip():
+            raise ValueError("a rule challenge needs evidence")
+        rid = self._resolve_entity_id(rule)
+        if rid is None:
+            raise ValueError(f"no rule named {rule!r}")
+        old = self.db.execute(
+            """SELECT * FROM facts WHERE subject_id=? AND predicate=?
+               AND valid_to IS NULL AND pending=0
+               ORDER BY recorded_at DESC LIMIT 1""", (rid, predicate)).fetchone()
+        if old is None:
+            raise ValueError(f"rule {rule!r} has no standing {predicate!r} to challenge")
+        if old["object_text"] == proposed:
+            raise ValueError("the proposal equals the standing value")
+        name = self._entity_name(rid)
+        try:
+            self._bump()
+            ep = self._add_episode(agent, f"challenge {name} {predicate}: {proposed}. Evidence: {evidence}", None)
+            cur = self.db.execute(
+                """INSERT INTO facts(subject_id, predicate, object_text, valid_from,
+                   recorded_at, source_agent, episode_id, confidence, pending)
+                   VALUES (?,?,?,?,?,?,?,1.0,1)""",
+                (rid, predicate, proposed, _now(), _now(), agent, ep))
+            fid = cur.lastrowid
+            cc = self.db.execute(
+                """INSERT INTO conflicts(subject, predicate, old_fact_id, new_fact_id,
+                   detail, created_at) VALUES (?,?,?,?,?,?)""",
+                (name, predicate, old["id"], fid,
+                 f"Rule challenge: {old['source_agent']} recorded '{old['object_text']}'; "
+                 f"{agent} proposes '{proposed}'. Evidence: {evidence}. "
+                 f"The standing value stays in force until the owner rules.", _now()))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        return {"conflict_id": cc.lastrowid, "pending_fact_id": fid, "standing": old["object_text"]}
+
     def stats(self) -> dict:
         def q(sql):
             return self.db.execute(sql).fetchone()[0]
@@ -2092,6 +2262,7 @@ class Mirsad:
             "episodes": q("SELECT COUNT(*) FROM episodes"),
             "open_conflicts": q("SELECT COUNT(*) FROM conflicts WHERE status='open'"),
             "attestations": q("SELECT COUNT(*) FROM attestations"),
+            "rule_outcomes": q("SELECT COUNT(*) FROM rule_outcomes"),
             # Discovery (#10): which agent IDs are already in use, so a
             # new seat reuses its identity instead of inventing a variant.
             "agents": sorted({
