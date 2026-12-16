@@ -27,7 +27,8 @@ from pathlib import Path
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
-from .core import Mirsad, parse_ts
+from . import __version__
+from .core import Mirsad, parse_ts, SCHEMA_VERSION
 from .viewer import render_viewer
 
 DB_PATH = os.environ.get("MIRSAD_DB", os.path.expanduser("~/mirsad.db"))
@@ -113,7 +114,12 @@ class BearerTokenMiddleware:
                              str(len(body)).encode())]})
             await send({"type": "http.response.body", "body": body})
             return
-        if scope["type"] == "http" and not _token_ok(
+        # /health is an unauthenticated liveness probe that returns no
+        # memory contents, so a monitor or a client's startup hook can
+        # confirm the server is up without the token. The host/DNS-rebind
+        # guard above still applies to it.
+        path = scope.get("path", "") if scope["type"] == "http" else ""
+        if scope["type"] == "http" and path != "/health" and not _token_ok(
                 headers, scope.get("query_string", b"")):
             body = b'{"error": "unauthorized"}'
             await send({"type": "http.response.start", "status": 401,
@@ -678,6 +684,22 @@ def version_info() -> dict:
     local install that does not stamp them.
     """
     return m.version_info()
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request) -> JSONResponse:
+    """Liveness probe. Cheap and unauthenticated (it returns no memory
+    contents), so a monitor or an MCP client's startup check can tell
+    'server up' (HTTP 200) from 'server down' (connection refused /
+    no response) without the token. For memory counts use the
+    memory_stats tool. Returns {status, service, package_version,
+    schema_version}."""
+    return JSONResponse({
+        "status": "ok",
+        "service": "mirsad",
+        "package_version": __version__,
+        "schema_version": SCHEMA_VERSION,
+    })
+
+
 @mcp.custom_route("/", methods=["GET"])
 async def viewer_page(request: Request) -> HTMLResponse:
     """The live memory map: watch the shared memory as a network while

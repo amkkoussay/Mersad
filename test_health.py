@@ -1,0 +1,59 @@
+"""/health liveness probe.
+
+Cheap, unauthenticated, returns no memory contents: a monitor or an MCP
+client's startup check can tell "server up" (200) from "server down"
+(connection refused) without the token. Stays reachable even when
+MIRSAD_TOKEN is set, while the other HTTP routes remain gated.
+"""
+import os
+import tempfile
+
+os.environ["MIRSAD_DB"] = os.path.join(tempfile.mkdtemp(), "health.db")
+os.environ.pop("MIRSAD_TOKEN", None)
+
+from starlette.testclient import TestClient  # noqa: E402
+import mirsad.mcp_server as S  # noqa: E402
+
+failures = []
+
+
+def check(name, cond, extra=""):
+    print(("PASS  " if cond else "FAIL  ") + name
+          + (f" — {extra}" if extra and not cond else ""))
+    if not cond:
+        failures.append(name)
+
+
+app = S.BearerTokenMiddleware(S.mcp.streamable_http_app())
+
+with TestClient(app, base_url="http://127.0.0.1") as client:
+    # 1. Local-first default (no token): /health is 200 and well-formed.
+    S._TOKEN = None
+    r = client.get("/health")
+    check("health is 200 without a token", r.status_code == 200, str(r.status_code))
+    body = r.json()
+    check("health reports status ok + service",
+          body.get("status") == "ok" and body.get("service") == "mirsad", str(body))
+    check("health reports schema + package version",
+          body.get("schema_version") == S.SCHEMA_VERSION
+          and bool(body.get("package_version")), str(body))
+    check("health leaks no memory contents (fixed key set only)",
+          set(body) == {"status", "service", "package_version", "schema_version"},
+          str(sorted(body)))
+
+    # 2. With a token set: /health stays open; other routes require the token.
+    S._TOKEN = "secret-123"
+    check("health exempt from the token gate (200, none presented)",
+          client.get("/health").status_code == 200)
+    check("other HTTP routes still gated (401 without token)",
+          client.get("/graph").status_code == 401)
+    check("gated route passes with the correct token",
+          client.get("/graph", headers={"Authorization": "Bearer secret-123"})
+          .status_code == 200)
+    S._TOKEN = None  # restore the default for anything downstream
+
+print()
+if failures:
+    print(f"{len(failures)} FAILED")
+    raise SystemExit(1)
+print("ALL PASS")
