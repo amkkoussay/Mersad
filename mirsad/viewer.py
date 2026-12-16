@@ -158,12 +158,21 @@ function step(){
   for(const e of edges){
     const a=nodes.get(e.source), b=nodes.get(e.target); if(!a||!b) continue;
     let dx=b.x-a.x, dy=b.y-a.y, d=Math.hypot(dx,dy)||1, want = e.kind==='decision'?150:120;
-    let f=(d-want)*.012; a.vx+=dx/d*f*d*.08; a.vy+=dy/d*f*d*.08; b.vx-=dx/d*f*d*.08; b.vy-=dy/d*f*d*.08;
+    // Linear spring (Hooke): force proportional to (d-want), NOT to d.
+    // The old term carried a stray *d, making the restoring force grow
+    // quadratically with edge length; past ~a few dozen nodes the longer
+    // edges overshoot and the layout diverges to Infinity, then NaN,
+    // blanking the whole map. (Verified 2026-12-16 at 82 nodes.)
+    let f=(d-want)*.012; a.vx+=dx/d*f*.08; a.vy+=dy/d*f*.08; b.vx-=dx/d*f*.08; b.vy-=dy/d*f*.08;
   }
   for(const n of arr){
     n.vx += -n.x*.0016; n.vy += -n.y*.0016;
+    // Clamp speed and self-heal any non-finite node, so no amount of data
+    // or a transient spike can lock the map into a NaN state.
+    const sp=Math.hypot(n.vx,n.vy); if(sp>40){ n.vx=n.vx/sp*40; n.vy=n.vy/sp*40; }
     if(n !== dragNode){ n.x+=n.vx; n.y+=n.vy; }
     n.vx*=.86; n.vy*=.86;
+    if(!isFinite(n.x)||!isFinite(n.y)){ place(n, null); }
   }
 }
 
