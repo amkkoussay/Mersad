@@ -46,3 +46,13 @@ python3 -m venv .venv && .venv/bin/pip install "mcp[cli]<2"
 - Bugs and feature requests: GitHub Issues.
 - Security vulnerabilities: **privately**, per [SECURITY.md](SECURITY.md)
   — never as a public issue.
+
+## Ownership and license terms
+
+MIRSAD is proprietary software. Copyright © 2026 Koussay Mehdouani; all
+rights reserved. Opening an issue, viewing this repository, or submitting a
+contribution does not grant any right to copy, republish, redistribute,
+host, sublicense, sell, modify, or create derivative works from MIRSAD.
+Contributions are accepted only under terms agreed with the owner; do not
+submit material you do not have the right to contribute. See
+[LICENSE](LICENSE).

@@ -4,7 +4,7 @@
 
 ![MIRSAD — one memory for every AI agent](assets/banner.svg)
 
-![License: MIT](https://img.shields.io/badge/License-MIT-E8C268.svg)
+![License: Proprietary](https://img.shields.io/badge/License-Proprietary%20%7C%20All%20rights%20reserved-8B0000.svg)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-8FC1F0.svg)
 ![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP-DBE7F5.svg)
 ![Local-first](https://img.shields.io/badge/Local--first-yes-58D68A.svg)
@@ -45,7 +45,7 @@ repository is `Mersad`; the PyPI package and its command are `mirsad-mcp`
 
 ## What is MIRSAD?
 
-MIRSAD is an **open-source shared memory server for AI agents**, built on the
+MIRSAD is a **proprietary shared memory server for AI agents**, built on the
 Model Context Protocol (MCP). Instead of every assistant keeping its own
 private, forgetful memory, MIRSAD gives all of them **one collective memory**
 they can read and write: Claude, ChatGPT, or any MCP client.
@@ -250,3 +250,16 @@ Run the local server, then open **http://127.0.0.1:8765/** in your browser: a li
 - **Moutia Bouguerra (gwb-forge)** — HTTP token protection and owner-only purge (PR #9, Mirsad's first external contribution), discovery + namespace filter: agent IDs in `memory_stats`, `list_subjects`, and `recall(subject_prefix=...)` (PR #18), and JSON decision export (PR #19). Thank you!
 - **Cristian Gîrlea** — compact recall + `fact_provenance` (PR #14) and grouped dependency updates (PR #15). Thank you!
 - **Shidori** — Windows launcher transport fix (PR #17). Thank you!
+
+## License and ownership
+
+Copyright © 2026 Koussay Mehdouani. **All rights reserved.**
+
+MIRSAD is proprietary software, not open source. No license is granted by
+accessing or viewing this repository. Copying, republishing, mirroring,
+hosting, redistributing, sublicensing, selling, modifying, creating
+derivative works from, or incorporating MIRSAD into another product or
+service is prohibited without a separate written agreement signed by
+Koussay Mehdouani. See [LICENSE](LICENSE) for the full terms. Earlier
+versions already released under the MIT License remain governed by that
+license for those copies only.

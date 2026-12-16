@@ -1,21 +1,43 @@
-MIT License
+MIRSAD Proprietary License
 
-Copyright (c) 2026 Koussay Mehdouani
+Copyright (c) 2026 Koussay Mehdouani. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+MIRSAD, including its source code, documentation, designs, names, logos,
+and associated materials (collectively, the "Software"), is proprietary
+software owned by Koussay Mehdouani and is protected by copyright and other
+intellectual-property laws.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+NO LICENSE IS GRANTED by publication of, access to, or possession of the
+Software. Except where a separate written agreement signed by Koussay
+Mehdouani expressly grants a right, you may not, directly or indirectly:
+
+- copy, reproduce, download for redistribution, or store the Software for
+  the purpose of further distribution;
+- publish, republish, upload, mirror, host, transmit, distribute,
+  redistribute, sublicense, rent, lease, lend, sell, or otherwise make the
+  Software, or any part of it, available to any third party;
+- modify, adapt, translate, port, or create derivative works from the
+  Software;
+- incorporate the Software, or any part of it, into another product,
+  service, repository, package, dataset, or model;
+- use the Software for commercial purposes or provide it as a hosted or
+  managed service;
+- remove, obscure, or alter copyright, ownership, or proprietary notices.
+
+Viewing the Software through an official channel authorized by the owner
+does not grant any right to use, copy, modify, publish, or redistribute it.
+Any use not expressly authorized in a signed written agreement is prohibited
+and reserved to the owner.
+
+Nothing in this notice revokes rights that were validly granted under the MIT
+License in copies of earlier versions already released under that license, or
+rights in third-party contributions that remain governed by their original
+license terms. Those earlier grants apply only to the copies and material
+covered by them and do not grant rights in later proprietary versions or
+material.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+OWNER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM OR
+IN CONNECTION WITH THE SOFTWARE OR ITS USE.

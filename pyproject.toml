@@ -8,13 +8,13 @@ version = "0.3.6.1"
 description = "A shared, living memory hub for AI agents - bi-temporal facts, first-class decisions, and owner-resolved conflicts, served over MCP. Local-first."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = { text = "Proprietary - All rights reserved. See LICENSE." }
 authors = [{ name = "Koussay Mehdouani" }]
 keywords = ["mcp", "model-context-protocol", "ai-agents", "ai-memory", "knowledge-graph", "sqlite"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "License :: Other/Proprietary License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
