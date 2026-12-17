@@ -135,7 +135,7 @@ check("second ruling leaves Gamma sole current",
       and current_values(m, "Proj", "backend") == ["Gamma"],
       str(current_values(m, "Proj", "backend")))
 
-# ---------- owner-only surface: not an MCP tool, 14 tools ----------
+# ---------- owner-only surface: not an MCP tool, 19 tools ----------
 import asyncio  # noqa: E402
 
 from mirsad import mcp_server  # noqa: E402

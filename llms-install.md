@@ -51,6 +51,7 @@ the first fact and `recall` can find it again.
 
 ## Alternative: HTTP mode
 
-Without `MIRSAD_TRANSPORT`, the server starts in streamable-HTTP mode on
-port 8765 (`MIRSAD_PORT` overrides it), serving `/mcp` plus a live graph
-viewer at `/`.
+By default (no `MIRSAD_TRANSPORT`) the server speaks stdio, which is what
+most MCP hosts expect. For HTTP instead, set
+`MIRSAD_TRANSPORT=streamable-http`: the server then listens on port 8765
+(`MIRSAD_PORT` overrides it), serving `/mcp` plus a live graph viewer at `/`.

@@ -4,14 +4,18 @@ Run: python benchmark.py
 Measures write/read latency on a throwaway database. Numbers depend on
 hardware; this script exists so anyone can reproduce them on theirs.
 """
-import statistics, tempfile, time
+import statistics
+import tempfile
+import time
 from pathlib import Path
 from mirsad.core import Mirsad
 
 def bench(name, fn, n):
     times = []
     for i in range(n):
-        t = time.perf_counter(); fn(i); times.append((time.perf_counter()-t)*1000)
+        t = time.perf_counter()
+        fn(i)
+        times.append((time.perf_counter() - t) * 1000)
     times.sort()
     print(f"| {name} | {n} | {statistics.median(times):.2f} | {times[int(n*0.95)]:.2f} |")
 
