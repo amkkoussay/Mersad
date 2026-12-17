@@ -111,7 +111,9 @@ function projectOf(label){
   return i > 0 ? label.slice(0, i) : null;
 }
 function rebuildProjectHubs(){
-  const members = {};
+  const members = Object.create(null);  // null-proto: a namespace named
+  // 'constructor', '__proto__' or 'toString' must not resolve to an
+  // inherited property and break .push() (and wedge the whole refresh).
   for(const n of nodes.values()){
     if(n.kind === 'entity' && !n.synthetic){
       const p = projectOf(n.label);
@@ -271,7 +273,13 @@ async function selectNode(id){
   const n = nodes.get(id);
   // A project hub is a client-side grouping label, not a stored record:
   // select it (so it rings) but don't fetch a node story that doesn't exist.
-  if(n && n.kind==='project'){ return; }
+  if(n && n.kind==='project'){
+    // a grouping label, not a stored record: ring it, and clear any story
+    // panel left open from a previously-selected node rather than leaving
+    // an unrelated record's facts showing beside the hub.
+    document.getElementById('panel').classList.add('hidden');
+    return;
+  }
   if(n && n.kind==='value'){
     const d = valueDetail(id);
     if(d){ details[id]=d; showStory(id); }
