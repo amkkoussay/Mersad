@@ -68,6 +68,8 @@ check("stats counts nodes and edges",
 check("viewer page ships a canvas and polls /graph",
       "<canvas" in VIEWER_HTML and "/graph?v=" in VIEWER_HTML
       and "pollDelay" in VIEWER_HTML and "document.hidden" in VIEWER_HTML)
+check("viewer groups entities under a per-project hub",
+      "rebuildProjectHubs" in VIEWER_HTML and "kind:'project'" in VIEWER_HTML)
 
 print()
 if failures:

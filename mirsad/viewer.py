@@ -88,7 +88,7 @@ function fit(){ DPR=Math.min(window.devicePixelRatio||1,2); W=window.innerWidth;
   cv.width=W*DPR; cv.height=H*DPR; cv.style.width=W+'px'; cv.style.height=H+'px'; }
 window.addEventListener('resize', fit); fit();
 
-const COL = {entity:'#8fc1f0', decision:'#e8c268', value:'#9fb4c8'};
+const COL = {entity:'#8fc1f0', decision:'#e8c268', value:'#9fb4c8', project:'#f0b54f'};
 let nodes = new Map(), edges = [], details = {}, version = -1;
 let cam = {x:0,y:0,k:1}, selected = null, hover = null;
 let pulses = []; // {node, t0}
@@ -98,6 +98,35 @@ function place(n, near){
   if(near){ n.x = near.x + Math.cos(a)*70; n.y = near.y + Math.sin(a)*70; }
   else { n.x = (Math.random()-.5)*W*.6; n.y = (Math.random()-.5)*H*.6; }
   n.vx = 0; n.vy = 0; n.born = performance.now();
+}
+
+// --- experiment: project orbit ---
+// Each entity's namespace prefix (the text before the first ':') gets a
+// project "name tag" hub; that project's entities spring toward it, so
+// each project settles into its own constellation. Purely client-side,
+// derived from data already present — no server or schema change. The
+// hubs are marked synthetic so the live-sync cleanup never removes them.
+function projectOf(label){
+  const i = (label || '').indexOf(':');
+  return i > 0 ? label.slice(0, i) : null;
+}
+function rebuildProjectHubs(){
+  const members = {};
+  for(const n of nodes.values()){
+    if(n.kind === 'entity' && !n.synthetic){
+      const p = projectOf(n.label);
+      if(p){ (members[p] = members[p] || []).push(n.id); }
+    }
+  }
+  const wanted = new Set(Object.keys(members).map(p => 'proj:' + p));
+  for(const [id, n] of [...nodes]){ if(n.synthetic && !wanted.has(id)) nodes.delete(id); }
+  for(const p of Object.keys(members)){
+    const id = 'proj:' + p;
+    if(!nodes.has(id)){ const h = {id, kind:'project', label:p, synthetic:true}; place(h, null); nodes.set(id, h); }
+  }
+  for(const p of Object.keys(members)){
+    for(const eid of members[p]){ edges.push({source:'proj:' + p, target:eid, kind:'member', label:''}); }
+  }
 }
 
 async function refresh(){
@@ -119,8 +148,9 @@ async function refresh(){
         pulses.push({node:n, t0:performance.now()});
       }
     }
-    for(const id of [...nodes.keys()]) if(!seen.has(id)) nodes.delete(id);
+    for(const id of [...nodes.keys()]) if(!seen.has(id) && !nodes.get(id).synthetic) nodes.delete(id);
     edges = g.edges;
+    rebuildProjectHubs();
     document.getElementById('st-nodes').textContent = g.stats.nodes;
     document.getElementById('st-edges').textContent = g.stats.edges;
     document.getElementById('st-dec').textContent = g.stats.decisions;
@@ -157,13 +187,15 @@ function step(){
   }
   for(const e of edges){
     const a=nodes.get(e.source), b=nodes.get(e.target); if(!a||!b) continue;
-    let dx=b.x-a.x, dy=b.y-a.y, d=Math.hypot(dx,dy)||1, want = e.kind==='decision'?150:120;
+    let dx=b.x-a.x, dy=b.y-a.y, d=Math.hypot(dx,dy)||1;
+    let want = e.kind==='decision'?150 : e.kind==='member'?95 : 120;
+    let k = e.kind==='member'?.018:.012;
     // Linear spring (Hooke): force proportional to (d-want), NOT to d.
     // The old term carried a stray *d, making the restoring force grow
     // quadratically with edge length; past ~a few dozen nodes the longer
     // edges overshoot and the layout diverges to Infinity, then NaN,
     // blanking the whole map. (Verified 2026-12-16 at 82 nodes.)
-    let f=(d-want)*.012; a.vx+=dx/d*f*.08; a.vy+=dy/d*f*.08; b.vx-=dx/d*f*.08; b.vy-=dy/d*f*.08;
+    let f=(d-want)*k; a.vx+=dx/d*f*.08; a.vy+=dy/d*f*.08; b.vx-=dx/d*f*.08; b.vy-=dy/d*f*.08;
   }
   for(const n of arr){
     n.vx += -n.x*.0016; n.vy += -n.y*.0016;
@@ -182,8 +214,9 @@ function draw(){
   const now = performance.now();
   for(const e of edges){
     const a=nodes.get(e.source), b=nodes.get(e.target); if(!a||!b) continue;
-    ctx.strokeStyle = e.kind==='decision' ? 'rgba(232,194,104,.5)' : 'rgba(143,193,240,.34)';
-    ctx.lineWidth = e.kind==='decision'?1.4:1.1;
+    ctx.strokeStyle = e.kind==='decision' ? 'rgba(232,194,104,.5)'
+      : e.kind==='member' ? 'rgba(240,181,79,.16)' : 'rgba(143,193,240,.34)';
+    ctx.lineWidth = e.kind==='decision'?1.4 : e.kind==='member'?1.0 : 1.1;
     ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
     const mx=(a.x+b.x)/2, my=(a.y+b.y)/2;
     ctx.fillStyle='rgba(139,163,194,.9)'; ctx.font='10px system-ui';
@@ -196,7 +229,7 @@ function draw(){
     ctx.beginPath(); ctx.arc(n.x,n.y, 14+34*t, 0, Math.PI*2); ctx.stroke();
   }
   for(const n of nodes.values()){
-    const r = n.kind==='decision'?13 : n.kind==='entity'?11 : 8;
+    const r = n.kind==='decision'?13 : n.kind==='entity'?11 : n.kind==='project'?19 : 8;
     const grow = Math.min(1,(now-n.born)/350), rr = r*(0.4+0.6*grow);
     ctx.beginPath(); ctx.arc(n.x,n.y,rr,0,Math.PI*2);
     ctx.fillStyle = COL[n.kind]||'#fff'; ctx.fill();
@@ -204,7 +237,8 @@ function draw(){
     ctx.strokeStyle = n.conflict ? '#e0655f' : 'rgba(11,18,32,.9)'; ctx.stroke();
     if(n.conflict){ ctx.beginPath(); ctx.arc(n.x,n.y,rr+4.5,0,Math.PI*2);
       ctx.strokeStyle='rgba(224,101,95,.55)'; ctx.lineWidth=1.2; ctx.stroke(); }
-    ctx.fillStyle='#dbe7f5'; ctx.font=(n.kind==='value'?'10.5px':'12px')+' system-ui';
+    ctx.fillStyle = n.kind==='project'?'#ffd98a':'#dbe7f5';
+    ctx.font=(n.kind==='value'?'10.5px':n.kind==='project'?'bold 15px':'12px')+' system-ui';
     ctx.textAlign='center';
     const label = n.label.length>30 ? n.label.slice(0,29)+'…' : n.label;
     ctx.fillText(label, n.x, n.y+rr+15);
@@ -235,6 +269,9 @@ async function selectNode(id){
   selected = id;
   if(details[id]){ showStory(id); return; }
   const n = nodes.get(id);
+  // A project hub is a client-side grouping label, not a stored record:
+  // select it (so it rings) but don't fetch a node story that doesn't exist.
+  if(n && n.kind==='project'){ return; }
   if(n && n.kind==='value'){
     const d = valueDetail(id);
     if(d){ details[id]=d; showStory(id); }

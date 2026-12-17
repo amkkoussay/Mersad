@@ -213,7 +213,7 @@ stance explicitly (CLI: `attest FACT_ID --agent X --status disputed`). `recall` 
 
 ## Live memory map (local version)
 
-Run the local server, then open **http://127.0.0.1:8765/** in your browser: a live network of your memory — entities, decisions and values are nodes, facts and links are edges. The map updates in real time while any agent writes to memory (a new write pulses and appears in place), and clicking any node opens its story: its current facts, its timeline, the decisions it took part in, and who wrote what and when. Open conflicts are marked with a red ring. All of it is fully local — one page with no external dependencies, and the engine exposes the data via `GET /graph`.
+Run the local server, then open **http://127.0.0.1:8765/** in your browser: a live network of your memory — entities, decisions and values are nodes, facts and links are edges. The map updates in real time while any agent writes to memory (a new write pulses and appears in place), and clicking any node opens its story: its current facts, its timeline, the decisions it took part in, and who wrote what and when. Open conflicts are marked with a red ring. Entities are grouped by project: each namespace prefix (the text before the first `:` in an entity's name, e.g. `project-x:`) gets a labelled hub, and that project's entities settle around it, so each project reads as its own constellation as the map grows. All of it is fully local — one page with no external dependencies, and the engine exposes the data via `GET /graph`.
 
 ## Tests (they can genuinely fail)
 
