@@ -33,6 +33,10 @@ VIEWER_HTML = r"""<!DOCTYPE html>
   @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
   .stats{display:flex;gap:16px;margin-inline-start:auto;font-size:13px;color:var(--dim)}
   .stats b{color:var(--ink);font-size:15px}
+  .langtoggle{margin-inline-start:14px;color:var(--gold);text-decoration:none;
+    border:1px solid var(--line);border-radius:6px;padding:3px 10px;
+    font-size:12.5px;white-space:nowrap}
+  .langtoggle:hover{border-color:var(--gold)}
   .legend{display:flex;gap:12px;font-size:12px;color:var(--dim)}
   .chip{display:inline-block;width:10px;height:10px;border-radius:50%;margin-inline-end:5px;vertical-align:middle}
   #map{position:fixed;inset:58px 0 0 0;display:block;cursor:grab;touch-action:none}
@@ -70,6 +74,7 @@ VIEWER_HTML = r"""<!DOCTYPE html>
     <span>الحقائق <b id="st-facts">–</b></span>
     <span>تعارضات <b id="st-conf">–</b></span>
   </div>
+  <a class="langtoggle" href="?lang=en">English</a>
 </header>
 <canvas id="map"></canvas>
 <aside id="panel" class="hidden" dir="rtl"></aside>
@@ -83,6 +88,17 @@ const cv = document.getElementById('map'), ctx = cv.getContext('2d');
 // Bearer header on every data fetch.
 const TOKEN = new URLSearchParams(location.search).get('token');
 const AUTH = TOKEN ? {headers:{'Authorization':'Bearer '+TOKEN}} : undefined;
+// Language toggle: keep the existing query (e.g. ?token=...) and only flip
+// `lang`, so a token-protected viewer isn't logged out (401) by the switch.
+// The static href encodes the target language; everything else is preserved.
+(function(){
+  const t = document.querySelector('.langtoggle');
+  if(!t) return;
+  const target = new URLSearchParams(t.getAttribute('href').slice(1)).get('lang') || 'en';
+  const p = new URLSearchParams(location.search);
+  p.set('lang', target);
+  t.setAttribute('href', '?' + p.toString());
+})();
 let W=0,H=0,DPR=1;
 function fit(){ DPR=Math.min(window.devicePixelRatio||1,2); W=window.innerWidth; H=window.innerHeight-58;
   cv.width=W*DPR; cv.height=H*DPR; cv.style.width=W+'px'; cv.style.height=H+'px'; }
@@ -344,6 +360,8 @@ function showStory(id){
 # plain string replace cannot clip a longer Arabic word by accident.
 _EN_REPLACEMENTS = [
     ('<html lang="ar">', '<html lang="en" dir="ltr">'),
+    ('<a class="langtoggle" href="?lang=en">English</a>',
+     '<a class="langtoggle" href="?lang=ar">عربي</a>'),
     ('مِرصاد', 'MIRSAD'),
     ('خريطة الذاكرة الحية', 'Live Memory Map'),
     ('متصل — تُبنى الذاكرة أمامك', 'Connected — memory building live'),
