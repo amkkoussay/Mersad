@@ -276,8 +276,8 @@ raw.commit()
 raw.close()
 lm = Mirsad(db)
 legacy_id = lm.current_fact("Legacy", "color")["id"]
-check("legacy v4 migrates to schema v5, no backfill",
-      lm.version_info()["schema_version"] == 5
+check("legacy v4 migrates to schema v6, no backfill",
+      lm.version_info()["schema_version"] == 6
       and lm.current_fact("Legacy", "color")["attestations"] == EMPTY
       and lm.attest_fact(legacy_id, "agent-b", "verified")["duplicate"]
       is False)
@@ -291,7 +291,7 @@ by_name = {t.name: t for t in tools}
 schema = json.dumps(by_name["attest_fact"].inputSchema)
 check("MCP attest_fact schema carries status enum",
       '"verified"' in schema and '"disputed"' in schema, schema[:300])
-check("tool count is 16", len(tools) == 16, str(len(tools)))
+check("tool count is 19", len(tools) == 19, str(len(tools)))
 ann = by_name["attest_fact"].annotations
 check("attest_fact annotations write-idempotent",
       ann.readOnlyHint is False and ann.idempotentHint is True

@@ -95,7 +95,7 @@ from mirsad.mcp_server import mcp  # noqa: E402
 tools = asyncio.run(mcp.list_tools())
 by_name = {t.name: t for t in tools}
 check("fact_at is an MCP tool", "fact_at" in by_name)
-check("tool count is 16", len(tools) == 16, str(len(tools)))
+check("tool count is 19", len(tools) == 19, str(len(tools)))
 check("fact_at is read-only",
       by_name["fact_at"].annotations.readOnlyHint is True)
 

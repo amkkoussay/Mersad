@@ -571,6 +571,83 @@ def open_conflicts() -> dict:
     return {"conflicts": m.open_conflicts()}
 
 
+@mcp.tool(annotations=_WRITE_NEW)
+def record_rule_outcome(
+    rule: Annotated[str, Field(description=(
+        "The rule's name, e.g. 'MY-LONDON:rule:render-vs-collision/RENDER-HIGH'. "
+        "Created as a rule entity on first use; aliases resolve."))],
+    verdict: Annotated[str, Field(description=(
+        "One of: true_red (found a real fault), artefact (the check was "
+        "wrong), threshold (a sample at the limit, accepted), passed_on_drive "
+        "(present in a set that passed in real use), live_origin (already "
+        "known before), ruled (settled by the owner), open."))],
+    agent: Annotated[str, Field(description="Your own assistant name, recorded as who judged it.")],
+    ref: Annotated[str | None, Field(description=(
+        "Optional: where it was seen, e.g. 'ticket 13 round 5'."))] = None,
+    count: Annotated[int, Field(description="How many findings this verdict covers (>= 1).")] = 1,
+    area_m2: Annotated[float | None, Field(description="Optional size of the findings.")] = None,
+    evidence: Annotated[str | None, Field(description=(
+        "Optional pointer to the evidence: a record, result file or ticket."))] = None,
+    decision_id: Annotated[int | None, Field(description=(
+        "Optional id of the decision this verdict bears on."))] = None,
+) -> dict:
+    """Record a structured verdict on a rule's findings, for the rule ledger.
+
+    Use after each round or review: for each class of findings a rule
+    raised, say whether it was real, an artefact of the rule, a threshold
+    sample, passed in real use, already known, ruled or open. rule_health
+    reads these to show which rules earn their place. Not idempotent:
+    each call adds one outcome. Returns {outcome_id, rule}. Example:
+    record_rule_outcome('MY-LONDON:rule:unchanged-outside/OUTSIDE-MOVED',
+    'passed_on_drive', 'claude', ref='ticket 13 round 5', count=154).
+    """
+    return m.record_rule_outcome(rule, verdict, recorded_by=agent, ref=ref, count=count,
+                                 area_m2=area_m2, evidence=evidence, decision_id=decision_id)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def rule_health(
+    prefix: Annotated[str | None, Field(description=(
+        "Optional name prefix to limit the list, e.g. 'MY-LONDON:rule:'."))] = None,
+) -> dict:
+    """List rules with their verdict record, worst first: the owner's
+    select / reject list.
+
+    Per rule: verdict counts, judged findings, true and false share
+    (false = artefact + threshold + passed_on_drive), the last true
+    finding and outcomes since, open challenges, current facts
+    (threshold, tier), and review: true with the reasons when the false
+    share is >= 0.5 over >= 2 judged findings, the last 3 outcomes hold no
+    true finding, or a challenge is open. Read-only and idempotent.
+    Returns {rules: [...], verdicts, false_verdicts, true_verdicts}.
+    """
+    return m.rule_health(prefix)
+
+
+@mcp.tool(annotations=_WRITE_NEW)
+def challenge_rule(
+    rule: Annotated[str, Field(description="The rule's name (must exist).")],
+    predicate: Annotated[str, Field(description=(
+        "The rule fact to change, e.g. 'threshold' or 'tier'. It must have "
+        "a standing value."))],
+    proposed: Annotated[str, Field(description="The proposed new value.")],
+    agent: Annotated[str, Field(description="Your own assistant name.")],
+    evidence: Annotated[str, Field(description=(
+        "Why: the findings and where they are (required)."))],
+) -> dict:
+    """Propose a change to a rule for the owner to rule on.
+
+    Unlike remember_fact (which opens a conflict only across agents), a
+    rule challenge always waits for the owner, whoever wrote the
+    standing value: the proposal is stored pending and a conflict opens
+    with the evidence; it appears in open_conflicts and the owner applies
+    the ruling owner-only from the CLI (`mirsad resolve <id>`). Returns
+    {conflict_id, pending_fact_id, standing}. Fails if the rule or its
+    standing value does not exist, or if the proposal equals it.
+    """
+    return m.challenge_rule(rule, predicate, proposed, agent, evidence)
+
+
 @mcp.tool(annotations=_READ_ONLY)
 def memory_stats() -> dict:
     """Count what the memory holds, for health and size checks.
@@ -579,7 +656,7 @@ def memory_stats() -> dict:
     bulk import to confirm writes landed. Read-only and idempotent.
     Returns exact counts: {entities, facts_total, facts_current,
     facts_pending, decisions, episodes, open_conflicts,
-    attestations, agents} —
+    attestations, rule_outcomes, agents} —
     facts_pending are challenger values awaiting the owner's ruling,
     episodes are the raw provenance records behind facts and
     decisions, and agents lists the distinct agent IDs already in use

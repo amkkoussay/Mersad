@@ -174,7 +174,7 @@ Visually, all of the above are tables in one SQLite file:
 
 ```mermaid
 flowchart LR
-    A["AI agents<br/>Claude - ChatGPT - any MCP client"] -->|"remember_fact - record_decision"| S["MIRSAD MCP server<br/>16 tools"]
+    A["AI agents<br/>Claude - ChatGPT - any MCP client"] -->|"remember_fact - record_decision"| S["MIRSAD MCP server<br/>19 tools"]
     S --> F[("Bi-temporal facts<br/>invalidated, never deleted")]
     S --> D[("Decision units<br/>reason - evidence - rejected alternatives - outcome")]
     S --> E[("Episodes<br/>raw provenance")]
@@ -202,7 +202,7 @@ MIRSAD_TRANSPORT=streamable-http MIRSAD_DB=~/mirsad.db .venv/bin/python -m mirsa
 .venv/bin/python -m mirsad.cli --db ~/mirsad.db resolve 3 --winner challenger --resolution "Owner ruling: B is correct"  # owner only: apply a ruling
 ```
 
-The sixteen MCP tools: `remember_fact`, `attest_fact`, `current_fact`, `fact_at`, `timeline`, `subject_brief`, `record_decision`, `record_outcome`, `add_alias`, `why`, `recall`, `list_subjects`, `fact_provenance`, `open_conflicts`, `memory_stats`, `version_info`.
+The nineteen MCP tools: `remember_fact`, `attest_fact`, `current_fact`, `fact_at`, `timeline`, `subject_brief`, `record_decision`, `record_outcome`, `add_alias`, `why`, `recall`, `list_subjects`, `fact_provenance`, `open_conflicts`, `record_rule_outcome`, `rule_health`, `challenge_rule`, `memory_stats`, `version_info`.
 
 `remember_fact` accepts `verification` (`verified` / `hypothesis` /
 `unmarked`, default `unmarked`); the CLI mirrors it as
