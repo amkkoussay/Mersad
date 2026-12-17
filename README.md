@@ -244,9 +244,12 @@ Run the local server, then open **http://127.0.0.1:8765/** in your browser: a li
 
 ## Contributors
 
-- **Moutia Bouguerra (gwb-forge)** — HTTP token protection and owner-only purge (PR #9, Mirsad's first external contribution), discovery + namespace filter: agent IDs in `memory_stats`, `list_subjects`, and `recall(subject_prefix=...)` (PR #18), and JSON decision export (PR #19). Thank you!
+Four external contributors have merged work into MIRSAD so far:
+
+- **Moutia Bouguerra (gwb-forge)** — HTTP token protection and owner-only purge (PR #9, Mirsad's first external contribution), discovery + namespace filter: agent IDs in `memory_stats`, `list_subjects`, and `recall(subject_prefix=...)` (PR #18), JSON decision export (PR #19), owner-only conflict ruling with the two-current fix (PR #23), the quickstart/Termux HTTP fix (PR #24), `fact_at` via MCP and CLI (PR #25), the writer-claimed verification marker (PR #26), and attestations (PR #27). Thank you!
 - **Cristian Gîrlea** — compact recall + `fact_provenance` (PR #14) and grouped dependency updates (PR #15). Thank you!
 - **Shidori** — Windows launcher transport fix (PR #17). Thank you!
+- **Richard Watson (tradewithmeai)** — the live-map NaN fix (PR #28), the English viewer (PR #29), and the rule ledger: structured rule outcomes, `rule_health`, and `challenge_rule` (PR #30, schema v6; 19 tools on main, not yet released on PyPI). Thank you!
 
 ## License and ownership
 
