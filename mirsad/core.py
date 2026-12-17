@@ -2184,7 +2184,9 @@ class Mirsad:
                WHERE EXISTS (SELECT 1 FROM rule_outcomes o
                              WHERE o.rule_id = e.id)
                   OR EXISTS (SELECT 1 FROM conflicts c
-                             WHERE c.subject = e.name AND c.status = 'open'
+                             JOIN facts cf ON cf.id = COALESCE(c.old_fact_id,
+                                                               c.new_fact_id)
+                             WHERE cf.subject_id = e.id AND c.status = 'open'
                              AND c.detail LIKE 'Rule challenge:%')
                ORDER BY e.name""").fetchall()
         out = []
@@ -2205,9 +2207,17 @@ class Mirsad:
             for i, o in enumerate(oc):
                 if o["verdict"] in RULE_TRUE:
                     last_true, since = o, len(oc) - i - 1
+            # Match conflicts to the rule by the canonical entity its fact
+            # names (facts.subject_id), not by the conflict's stored display
+            # name: a challenge made via an alias or different casing keeps
+            # the caller's original spelling in conflicts.subject, so an
+            # exact-name match would miss it even though open_conflicts lists
+            # it. The fact's subject_id is always the resolved entity.
             conflicts = [c["id"] for c in self.db.execute(
-                "SELECT id FROM conflicts WHERE subject=? AND status='open'",
-                (r["name"],))]
+                """SELECT c.id FROM conflicts c
+                   JOIN facts cf ON cf.id = COALESCE(c.old_fact_id, c.new_fact_id)
+                   WHERE cf.subject_id = ? AND c.status = 'open'""",
+                (r["id"],))]
             facts = {fr["predicate"]: fr["object_text"] for fr in self.db.execute(
                 """SELECT predicate, object_text FROM facts WHERE subject_id=?
                    AND valid_to IS NULL AND pending=0""", (r["id"],))}

@@ -134,5 +134,31 @@ check("that rule is flagged for review with its open challenge, judged 0",
       row is not None and row["review"] is True and row["judged"] == 0
       and ch["conflict_id"] in row["open_conflicts"], str(row))
 
+# ---------- alias / casing: a conflict opened via an alias or a differently
+# cased name keeps the caller's spelling in conflicts.subject; rule_health must
+# still see it (matched through the fact's subject_id, not display-name equality).
+al = fresh()
+RA = "MY-LONDON:rule:alias-probe/UNGUARDED"
+al.remember_fact(RA, "threshold", "0.6", "agent-a")   # standing fact
+al.record_rule_outcome(RA, "true_red", "agent-a")      # a real rule w/ an outcome
+al.add_alias(RA, "unguarded-edge-rule")
+# different agent challenges via the ALIAS -> cross-agent conflict, subject=alias
+al.remember_fact("unguarded-edge-rule", "threshold", "0.9", "agent-b")
+rowA = next((r for r in al.rule_health(prefix="MY-LONDON:")["rules"] if r["rule"] == RA), None)
+check("rule_health sees a conflict opened via an ALIAS",
+      rowA is not None and len(rowA["open_conflicts"]) >= 1
+      and rowA["review"] is True, str(rowA))
+
+cs = fresh()
+RC = "MY-LONDON:rule:casing-probe/RENDER"
+cs.remember_fact(RC, "tier", "A", "agent-a")
+cs.record_rule_outcome(RC, "true_red", "agent-a")
+# different agent challenges via DIFFERENT CASING of the same name
+cs.remember_fact(RC.upper(), "tier", "B", "agent-b")
+rowC = next((r for r in cs.rule_health(prefix="MY-LONDON:")["rules"] if r["rule"] == RC), None)
+check("rule_health sees a conflict opened via DIFFERENT CASING",
+      rowC is not None and len(rowC["open_conflicts"]) >= 1
+      and rowC["review"] is True, str(rowC))
+
 print(f"\n{len(FAILED)} failed" if FAILED else "\nall passed")
 sys.exit(1 if FAILED else 0)
