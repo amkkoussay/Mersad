@@ -88,6 +88,17 @@ const cv = document.getElementById('map'), ctx = cv.getContext('2d');
 // Bearer header on every data fetch.
 const TOKEN = new URLSearchParams(location.search).get('token');
 const AUTH = TOKEN ? {headers:{'Authorization':'Bearer '+TOKEN}} : undefined;
+// Language toggle: keep the existing query (e.g. ?token=...) and only flip
+// `lang`, so a token-protected viewer isn't logged out (401) by the switch.
+// The static href encodes the target language; everything else is preserved.
+(function(){
+  const t = document.querySelector('.langtoggle');
+  if(!t) return;
+  const target = new URLSearchParams(t.getAttribute('href').slice(1)).get('lang') || 'en';
+  const p = new URLSearchParams(location.search);
+  p.set('lang', target);
+  t.setAttribute('href', '?' + p.toString());
+})();
 let W=0,H=0,DPR=1;
 function fit(){ DPR=Math.min(window.devicePixelRatio||1,2); W=window.innerWidth; H=window.innerHeight-58;
   cv.width=W*DPR; cv.height=H*DPR; cv.style.width=W+'px'; cv.style.height=H+'px'; }
