@@ -33,6 +33,33 @@
 > _Keywords: MCP server, AI agent memory, shared memory, temporal knowledge
 > graph, decision log, Claude, ChatGPT, SQLite, local-first._
 
+## When two agents disagree, you decide
+
+MIRSAD is shared memory for AI agents: facts and decisions with
+reasons, not transcripts. When two agents record different values
+for the same thing, neither silently overwrites the other — a
+conflict opens, you see both values and why each agent believed
+it, and you make the call. The losing value stays in history,
+marked superseded, so "why did we change this?" always has an
+answer.
+
+**When you need it:** several agents or clients working on the
+same project without a shared repository, decisions made in chat
+that never reach project files, or a long-running project where
+sessions keep re-deciding settled questions. In our own A/B test,
+a decision changed twice across clients with no shared repo
+reached the implementer 5/5 times with MIRSAD and 0/5 without.
+
+**When you don't:** one agent in one well-maintained repository,
+with rules in AGENTS.md, a decision log you actually update, Git
+and tests. We measured that too: MIRSAD caught no extra errors
+there. With lean instructions it cost about 3 calls per task —
+cheap, but still redundant. Use your repo files; they are enough.
+
+Cost, measured not promised: lean protocol (one recall, at most
+one write per task) cut MIRSAD calls from 225 to 44 across 15
+test runs, with no worse error detection.
+
 _One project, three labels: the product is **MIRSAD**; the GitHub
 repository is `Mersad`; the PyPI package and its command are `mirsad-mcp`
 (Python import: `mirsad`). All three names refer to this same project._

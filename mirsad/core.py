@@ -220,8 +220,22 @@ class Mirsad:
     def _open_connection(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
+        # busy_timeout FIRST: switching journal_mode on a fresh database
+        # contends with other processes doing the same, and without a
+        # timeout already set that race fails instantly as
+        # "database is locked" (reproduced 2026-12-18, 8 processes).
         conn.execute("PRAGMA busy_timeout=10000")
+        # journal_mode change does not fully honour busy_timeout when
+        # several processes open a fresh store at once; retry briefly
+        # instead of dying with "database is locked" (2026-12-18).
+        for attempt in range(50):
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError:
+                if attempt == 49:
+                    raise
+                time.sleep(0.02)
         # The schema declares REFERENCES throughout, but SQLite enforces
         # them only when asked — per connection, every connection. Until
         # 2026-11-18 this pragma was never set, so dangling references
@@ -261,6 +275,14 @@ class Mirsad:
         """Bring any older database to SCHEMA_VERSION, step by step.
         Every step is guarded so re-running it on a current database is
         a no-op; a fresh database walks the same steps as a legacy one."""
+        # Serialize concurrent first-opens of a fresh/legacy store:
+        # two processes migrating at once both saw "column missing"
+        # and the second ALTER died with "duplicate column name"
+        # (reproduced 2026-12-18). BEGIN IMMEDIATE takes the writer
+        # lock up front (busy_timeout makes the loser wait), and the
+        # version re-checks below then see the winner's finished work.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         if self._stored_schema_version(conn) < 2:
             self._migrate_v2(conn)
             self._set_schema_version(conn, 2)
@@ -437,16 +459,22 @@ class Mirsad:
         later in the operation rolls the new entity back with everything
         else instead of leaving it committed on its own. Standalone
         callers use entity(), which commits."""
+        # Atomic get-or-create: the old SELECT-then-INSERT raced when
+        # two seats first-wrote the same entity concurrently — both
+        # saw "missing", one INSERT died on UNIQUE(name, type) and
+        # the fact (and its conflict) never landed (A/B test
+        # 2026-12-18, s2-B1; reproduced with 8 processes). ON
+        # CONFLICT DO NOTHING makes the loser wait out the writer
+        # lock, then the SELECT sees the winner's row.
+        self.db.execute(
+            "INSERT INTO entities(name, type, created_at, name_norm) "
+            "VALUES (?,?,?,?) ON CONFLICT(name, type) DO NOTHING",
+            (name, type, _now(), self._norm(name)),
+        )
         row = self.db.execute(
             "SELECT id FROM entities WHERE name=? AND type=?", (name, type)
         ).fetchone()
-        if row:
-            return row["id"]
-        cur = self.db.execute(
-            "INSERT INTO entities(name, type, created_at, name_norm) VALUES (?,?,?,?)",
-            (name, type, _now(), self._norm(name)),
-        )
-        return cur.lastrowid
+        return row["id"]
 
     def entity(self, name: str, type: str = "thing") -> int:
         eid = self._entity(name, type)
