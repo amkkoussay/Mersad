@@ -17,6 +17,7 @@ os.environ.pop("MIRSAD_TOKEN", None)
 sys.path.insert(0, os.path.dirname(__file__))
 from starlette.testclient import TestClient  # noqa: E402
 import mirsad.mcp_server as S  # noqa: E402
+from mirsad.core import Mirsad  # noqa: E402
 
 FAILED = []
 
@@ -28,7 +29,7 @@ def check(name, cond, extra=""):
         FAILED.append(name)
 
 
-def main():
+def _run():
     app = S.BearerTokenMiddleware(S.mcp.streamable_http_app())
     with TestClient(app, base_url="http://127.0.0.1") as client:
         # 1. Local-first default (no token): /health is 200 and well-formed.
@@ -58,6 +59,24 @@ def main():
 
     print(f"\n{len(FAILED)} failed" if FAILED else "\nall passed")
     return 1 if FAILED else 0
+
+
+def main():
+    # Run against our own file-backed Mirsad, not whatever global instance an
+    # earlier test left behind. Under root pytest, test_annotations imports the
+    # server first with MIRSAD_DB=':memory:'; since :memory: is per-connection
+    # and Mirsad opens one connection per thread (schema created only on the
+    # creating thread's), the TestClient's worker thread would hit a fresh empty
+    # DB ("no such table: meta") on /graph. A temp FILE is shared across those
+    # per-thread connections. The routes read the module global at call time, so
+    # swap it in, then restore in finally.
+    saved_m, saved_token = S.m, S._TOKEN
+    S.m = Mirsad(os.path.join(tempfile.mkdtemp(), "health.db"))
+    S._TOKEN = None
+    try:
+        return _run()
+    finally:
+        S.m, S._TOKEN = saved_m, saved_token
 
 
 def test_health():
