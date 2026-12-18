@@ -33,8 +33,10 @@ client that launched it. If you serve it over HTTP
 (`MIRSAD_TRANSPORT=streamable-http`), the default bind is loopback
 (`127.0.0.1`). Before HTTP leaves loopback (LAN, tunnel, public host),
 set a bearer token — every route (MCP endpoint, viewer, `/graph`) then
-requires it, and the server warns at startup if it binds a non-loopback
-address without one:
+requires it, except the content-free `/health` liveness probe, which
+stays open (it returns no memory data, so a monitor needs no secret).
+The server warns at startup if it binds a non-loopback address without
+one:
 
 ```bash
 MIRSAD_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))') \
