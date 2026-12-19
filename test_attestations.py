@@ -276,8 +276,8 @@ raw.commit()
 raw.close()
 lm = Mirsad(db)
 legacy_id = lm.current_fact("Legacy", "color")["id"]
-check("legacy v4 migrates to schema v6, no backfill",
-      lm.version_info()["schema_version"] == 6
+check("legacy v4 migrates to schema v7, no backfill",
+      lm.version_info()["schema_version"] == 7
       and lm.current_fact("Legacy", "color")["attestations"] == EMPTY
       and lm.attest_fact(legacy_id, "agent-b", "verified")["duplicate"]
       is False)
