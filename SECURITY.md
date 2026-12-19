@@ -42,10 +42,22 @@ one:
 MIRSAD_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))') \
 MIRSAD_TRANSPORT=streamable-http mirsad-mcp
 # clients send:  Authorization: Bearer <token>
-# viewer:        http://host:8765/?token=<token>  (forwarded as header;
-#                note the token lands in browser history — prefer a
-#                reverse proxy / Cloudflare Access for shared machines)
+# viewer:        http://host:8765/?token=<token>  (one-time: exchanged
+#                for an HttpOnly session cookie + redirect to the clean
+#                URL; ?token= works ONLY on the viewer page, never on
+#                /mcp or /graph — those are header-only)
 ```
+
+The token should be long and random (the server warns at startup
+below 16 characters, and when binding non-loopback where clients
+would reach it over plain HTTP without a TLS proxy/tunnel in front —
+a token in cleartext is sniffable). Uvicorn's access log is disabled
+so the viewer's one-time `?token=` URL is never written to server
+logs; the session cookie it exchanges for is HttpOnly, SameSite=Strict,
+expires after 12 hours, authorizes only the viewer's read routes
+(never `/mcp`), and dies when the token rotates. `/health` returns
+only `{status, service}` — exact versions are not fingerprinted to
+unauthenticated callers (use the `version_info` tool).
 
 A secret URL alone is not authentication: hostnames are enumerable
 (DNS, certificate-transparency logs) and links leak through configs

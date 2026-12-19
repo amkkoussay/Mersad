@@ -39,13 +39,14 @@ def test_token_set_accepts_and_rejects():
     try:
         assert mcp_server._token_ok(
             {b"authorization": b"Bearer s3cret-token"})
-        assert mcp_server._token_ok({}, b"token=s3cret-token")
+        assert not mcp_server._token_ok({}, b"token=s3cret-token")  # header-only default (#37)
+        assert mcp_server._token_ok({}, b"token=s3cret-token", allow_query=True)
         assert not mcp_server._token_ok({})
         assert not mcp_server._token_ok(
             {b"authorization": b"Bearer wrong"})
         assert not mcp_server._token_ok(
             {b"authorization": b"s3cret-token"})  # no Bearer scheme
-        assert not mcp_server._token_ok({}, b"token=wrong")
+        assert not mcp_server._token_ok({}, b"token=wrong", allow_query=True)
     finally:
         mcp_server._TOKEN = None
 
@@ -89,7 +90,8 @@ def test_warn_only_when_exposed_without_token(capsys=None):
     buf = io.StringIO()
     with redirect_stderr(buf):
         mcp_server._warn_if_exposed("0.0.0.0")
-        assert buf.getvalue() == ""
+        assert "TLS" in buf.getvalue()  # token set: plain-HTTP warning (#37)
+        assert "no MIRSAD_TOKEN" not in buf.getvalue()
     mcp_server._TOKEN = None
 
 
