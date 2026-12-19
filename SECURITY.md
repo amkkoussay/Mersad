@@ -86,4 +86,10 @@ python -m mirsad.cli --db ~/mirsad.db purge --term school --fact User:region --y
 ```
 
 Dry-run is the default; `--yes` is required to delete. Counts only
-are printed, never the deleted text.
+are printed, never the deleted text. Matching covers every
+free-text column (including attribution fields like `source_agent`
+and `made_by`); after deletion the file is scrubbed
+(`secure_delete`, FTS optimize, `VACUUM`, WAL truncation) so the
+purged text does not remain in the raw database bytes — the counts
+report `vacuumed`/`wal_truncated`, and `--no-vacuum` skips the file
+rebuild on very large stores.
