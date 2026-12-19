@@ -182,7 +182,11 @@ def parse_ts(value: str) -> float:
 #       duplicate current rows from the pre-fix race are deduped
 #       first (newest recorded keeps currency, the rest close into
 #       history — nothing is deleted).
-SCHEMA_VERSION = 7
+#   v8: scaling indexes (#39) on the hot lookup paths — facts by
+#       subject/predicate and by subject/timeline, decision items
+#       and entity links, conflicts by status. Purely additive;
+#       no data changes, old code ignores them.
+SCHEMA_VERSION = 8
 
 # Writer-claimed verification states (#13). The system records the
 # claim, never adjudicates truth: 'verified' means the writer checked
@@ -334,7 +338,43 @@ class Mirsad:
         if self._stored_schema_version(conn) < 7:
             self._migrate_v7(conn)
             self._set_schema_version(conn, 7)
+        if self._stored_schema_version(conn) < 8:
+            self._migrate_v8(conn)
+            self._set_schema_version(conn, 8)
         conn.commit()
+
+    def _migrate_v8(self, conn: sqlite3.Connection) -> None:
+        # Scaling indexes (#39). idx_facts_one_current (v7) already
+        # covers the standing-value lookup, but timeline/fact_at/
+        # history reads scan every fact of every subject, decision
+        # assembly scans decision_items/decision_entities per
+        # decision, and open_conflicts scans all conflicts. These
+        # are additive only — creating them on a large store costs
+        # one pass each at upgrade, then lookups stop growing with
+        # total memory size. IF NOT EXISTS keeps re-runs no-ops.
+        for ddl in (
+            # current_fact / fact_at / write-path standing checks
+            "CREATE INDEX IF NOT EXISTS idx_facts_subject_predicate "
+            "ON facts(subject_id, predicate, pending, valid_to, "
+            "recorded_at)",
+            # timeline / subject_brief history, in display order
+            "CREATE INDEX IF NOT EXISTS idx_facts_subject_timeline "
+            "ON facts(subject_id, valid_from, recorded_at)",
+            # get_decision / batched decision assembly
+            "CREATE INDEX IF NOT EXISTS idx_decision_items_decision "
+            "ON decision_items(decision_id, id)",
+            # subject_brief / why entity->decisions (the PK is the
+            # reverse direction)
+            "CREATE INDEX IF NOT EXISTS idx_decision_entities_entity "
+            "ON decision_entities(entity_id, decision_id)",
+            # open_conflicts / stats, in display order
+            "CREATE INDEX IF NOT EXISTS idx_conflicts_status "
+            "ON conflicts(status, created_at)",
+            # write-path "already challenged?" check
+            "CREATE INDEX IF NOT EXISTS idx_conflicts_new_fact "
+            "ON conflicts(new_fact_id, status)",
+        ):
+            conn.execute(ddl)
 
     def _migrate_v7(self, conn: sqlite3.Connection) -> None:
         # One current fact per (subject, predicate), enforced by the
@@ -1184,15 +1224,12 @@ class Mirsad:
         erow = self.db.execute(
             "SELECT name, type FROM entities WHERE id=?", (eid,)).fetchone()
         history = self.timeline(canonical)
-        decs = []
-        for r in self.db.execute(
-                """SELECT d.id FROM decisions d
-                   JOIN decision_entities de ON de.decision_id = d.id
-                   WHERE de.entity_id=? ORDER BY d.made_at""",
-                (eid,)).fetchall():
-            d = self.get_decision(r["id"])
-            if d:
-                decs.append(d)
+        dec_ids = [r["id"] for r in self.db.execute(
+            """SELECT d.id FROM decisions d
+               JOIN decision_entities de ON de.decision_id = d.id
+               WHERE de.entity_id=? ORDER BY d.made_at""",
+            (eid,)).fetchall()]
+        decs = self._decisions_by_ids(dec_ids)
         return {
             "subject": erow["name"],
             "type": erow["type"],
@@ -1380,7 +1417,7 @@ class Mirsad:
                 d["outcomes"].append({"text": it["text"], "by": it["recorded_by"]})
         return d
 
-    def why(self, topic: str) -> list[dict]:
+    def why(self, topic: str, limit: int = 100) -> list[dict]:
         """Answer 'why did we choose X?' — decisions matching the topic,
         ranked by how much of the question they answer: an exact-phrase
         match weighs most, then each matched topic word (in the title,
@@ -1403,11 +1440,12 @@ class Mirsad:
         phrase = self._like_pattern(topic)
         if phrase is not None:
             for r in self.db.execute(
-                """SELECT DISTINCT d.id, d.made_at FROM decisions d
-                   LEFT JOIN decision_items di ON di.decision_id = d.id
+                """SELECT d.id, d.made_at FROM decisions d
                    WHERE d.title LIKE ? ESCAPE '\\'
                       OR d.description LIKE ? ESCAPE '\\'
-                      OR di.text LIKE ? ESCAPE '\\'""",
+                      OR EXISTS (SELECT 1 FROM decision_items di
+                                 WHERE di.decision_id = d.id
+                                   AND di.text LIKE ? ESCAPE '\\')""",
                 (phrase, phrase, phrase),
             ).fetchall():
                 add(r["id"], 3, r["made_at"])
@@ -1416,14 +1454,16 @@ class Mirsad:
             if like is None:
                 continue
             for r in self.db.execute(
-                """SELECT DISTINCT d.id, d.made_at FROM decisions d
-                   LEFT JOIN decision_items di ON di.decision_id = d.id
-                   LEFT JOIN decision_entities de ON de.decision_id = d.id
-                   LEFT JOIN entities e ON e.id = de.entity_id
+                """SELECT d.id, d.made_at FROM decisions d
                    WHERE d.title LIKE ? ESCAPE '\\'
                       OR d.description LIKE ? ESCAPE '\\'
-                      OR di.text LIKE ? ESCAPE '\\'
-                      OR e.name LIKE ? ESCAPE '\\'""",
+                      OR EXISTS (SELECT 1 FROM decision_items di
+                                 WHERE di.decision_id = d.id
+                                   AND di.text LIKE ? ESCAPE '\\')
+                      OR EXISTS (SELECT 1 FROM decision_entities de
+                                 JOIN entities e ON e.id = de.entity_id
+                                 WHERE de.decision_id = d.id
+                                   AND e.name LIKE ? ESCAPE '\\')""",
                 (like, like, like, like),
             ).fetchall():
                 add(r["id"], 1, r["made_at"])
@@ -1438,7 +1478,14 @@ class Mirsad:
                 ).fetchall():
                     add(r["id"], 1, r["made_at"])
         ordered = sorted(scores, key=lambda i: (-scores[i], made[i]))
-        return [self.get_decision(i) for i in ordered]
+        # Bounded + batched (#39): why() used to return EVERY match,
+        # assembled with one get_decision() (3 queries) per decision
+        # — a common word in a large store meant thousands of
+        # round-trips and an unbounded payload, and recall() calls
+        # why() on every query. Ranking is unchanged; only the tail
+        # past `limit` (default 100, hard cap 100) is dropped.
+        limit = max(0, min(int(limit), 100))
+        return self._decisions_by_ids(ordered[:limit])
 
     # ---------- conflicts ----------
 
@@ -1793,11 +1840,30 @@ class Mirsad:
 
     # ---------- graph snapshot (for the live viewer) ----------
 
-    def _all_decisions(self) -> list[dict]:
-        """Every decision with its full chain, assembled from three bulk
+    def _decisions_by_ids(self, ids: list[int]) -> list[dict]:
+        """Full decision chains for `ids`, in the order given,
+        assembled in bulk (see _all_decisions)."""
+        if not ids:
+            return []
+        by_id = {d["id"]: d for d in self._all_decisions(ids)}
+        return [by_id[i] for i in ids if i in by_id]
+
+    def _all_decisions(self, ids: list[int] | None = None) -> list[dict]:
+        """Decisions with their full chain, assembled from three bulk
         queries (decisions, items, entity links) instead of one
-        get_decision() round-trip per decision."""
-        rows = self.db.execute("SELECT * FROM decisions ORDER BY id").fetchall()
+        get_decision() round-trip per decision. With `ids`, only
+        those decisions (why/subject_brief); without, every decision
+        (graph snapshot, export)."""
+        if ids is None:
+            rows = self.db.execute(
+                "SELECT * FROM decisions ORDER BY id").fetchall()
+            scope, binds = "", []
+        else:
+            marks = ",".join("?" * len(ids))
+            rows = self.db.execute(
+                f"SELECT * FROM decisions WHERE id IN ({marks}) "
+                "ORDER BY id", ids).fetchall()
+            scope, binds = f" WHERE decision_id IN ({marks})", list(ids)
         by_id: dict[int, dict] = {}
         for row in rows:
             by_id[row["id"]] = {
@@ -1818,7 +1884,7 @@ class Mirsad:
             }
         for it in self.db.execute(
                 "SELECT decision_id, kind, text, ref, recorded_by "
-                "FROM decision_items ORDER BY id"):
+                f"FROM decision_items{scope} ORDER BY id", binds):
             d = by_id.get(it["decision_id"])
             if d is None:
                 continue
@@ -1833,9 +1899,11 @@ class Mirsad:
             elif it["kind"] == "outcome":
                 d["outcomes"].append(
                     {"text": it["text"], "by": it["recorded_by"]})
+        de_scope = scope.replace("decision_id", "de.decision_id")
         for en in self.db.execute(
                 """SELECT de.decision_id AS did, e.name FROM decision_entities de
-                   JOIN entities e ON e.id = de.entity_id"""):
+                   JOIN entities e ON e.id = de.entity_id""" + de_scope,
+                binds):
             if en["did"] in by_id:
                 by_id[en["did"]]["entities"].append(en["name"])
         return [by_id[r["id"]] for r in rows]
@@ -1855,11 +1923,15 @@ class Mirsad:
 
         entities = self.db.execute(
             "SELECT id, name, type FROM entities ORDER BY id").fetchall()
+        # One pass over standing facts, reused for node details AND
+        # edges below (#39: this used to run the same scan twice).
         current_facts = self.db.execute(
-            """SELECT id, subject_id, predicate, object_text,
-                      source_agent, valid_from, verification FROM facts
-               WHERE valid_to IS NULL AND pending=0
-               ORDER BY recorded_at""").fetchall()
+            """SELECT f.id, f.subject_id, f.predicate, f.object_text,
+                      f.object_id, f.source_agent, f.valid_from,
+                      f.verification, e.name AS subject FROM facts f
+               JOIN entities e ON e.id = f.subject_id
+               WHERE f.valid_to IS NULL AND f.pending=0
+               ORDER BY f.recorded_at""").fetchall()
         # Attestation COUNTS only on the graph (edges + node
         # detail): who attested is provenance, not map decoration.
         summaries = self._attestations_for(
@@ -1888,7 +1960,8 @@ class Mirsad:
                 details[nid] = {
                     "kind": "entity", "title": e["name"], "sub": e["type"],
                     "facts": [
-                        {**{k: f[k] for k in f.keys() if k != "id"},
+                        {**{k: f[k] for k in f.keys()
+                             if k not in ("id", "subject", "object_id")},
                          "attested_verified":
                              summaries[f["id"]]["verified"],
                          "attested_disputed":
@@ -1916,11 +1989,7 @@ class Mirsad:
 
         ent_by_id = {e["id"]: f"ent:{e['id']}" for e in entities}
         val_node: dict[str, str] = {}
-        for f in self.db.execute(
-            """SELECT f.*, e.name AS subject FROM facts f
-               JOIN entities e ON e.id = f.subject_id
-               WHERE f.valid_to IS NULL AND f.pending=0
-               ORDER BY f.recorded_at"""):
+        for f in current_facts:
             # Prefer the stored object_id link: the exact-name match
             # below misses values written via an alias, which the
             # auto-linker resolved to the entity long ago.
@@ -2008,7 +2077,8 @@ class Mirsad:
             return {
                 "kind": "entity", "title": row["name"], "sub": row["type"],
                 "facts": [
-                    {**{k: f[k] for k in f.keys() if k != "id"},
+                    {**{k: f[k] for k in f.keys()
+                             if k not in ("id", "subject", "object_id")},
                      "attested_verified": summaries[f["id"]]["verified"],
                      "attested_disputed": summaries[f["id"]]["disputed"]}
                     for f in facts],
