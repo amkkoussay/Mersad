@@ -161,9 +161,9 @@ m.db.commit()
 
 m2 = Mirsad(db)
 cur, pend, conf = counts(m2)
-check("migration: schema version is 7",
-      SCHEMA_VERSION == 7 and m2.version_info()["schema_version"] == 7
-      and m2._stored_schema_version(m2.db) == 7)
+check("migration: schema version is 8",
+      SCHEMA_VERSION == 8 and m2.version_info()["schema_version"] == 8
+      and m2._stored_schema_version(m2.db) == 8)
 check("migration: duplicates deduped to 1 current",
       cur == 1, f"current={cur}")
 check("migration: newest recorded value keeps currency",
