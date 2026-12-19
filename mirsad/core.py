@@ -24,6 +24,7 @@ What none of them do, and MIRSAD does:
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import threading
 import time
@@ -198,6 +199,78 @@ RULE_VERDICTS = ("true_red", "artefact", "threshold", "passed_on_drive",
                  "live_origin", "ruled", "open")
 RULE_TRUE = ("true_red",)
 RULE_FALSE = ("artefact", "threshold", "passed_on_drive")
+
+# Input boundary caps (#36). Generous for real memory records, small
+# enough that one write cannot bloat every recall/graph payload or
+# open unbounded work for the owner. Characters, not bytes.
+MAX_NAME_CHARS = 500        # subject, predicate, agent, alias, type
+MAX_TITLE_CHARS = 1_000     # decision title
+MAX_TEXT_CHARS = 100_000    # fact value, description, note, episode...
+MAX_REF_CHARS = 2_000       # source_ref / ref pointers
+MAX_LIST_ITEMS = 1_000      # reasons/evidence/entities/... per decision
+MAX_RECALL_LIMIT = 100
+MAX_LIST_SUBJECTS_LIMIT = 1_000
+MAX_TIMELINE_LIMIT = 1_000
+MAX_WHY_LIMIT = 100
+DECISION_STATUSES = ("proposed", "accepted", "rejected")
+
+
+def _require_text(field: str, value, max_chars: int) -> str:
+    """Non-empty (after stripping) string within the cap, else a
+    ValueError naming the field — never a silent empty record."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} must be a non-empty string")
+    if len(value) > max_chars:
+        raise ValueError(
+            f"{field} is too long: {len(value)} chars, "
+            f"max {max_chars}")
+    return value
+
+
+def _optional_text(field: str, value, max_chars: int,
+                   default=None):
+    """Optional text: None/empty passes as `default`; a present value
+    must be a string within the cap."""
+    if value is None or value == "":
+        return default
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a string")
+    if len(value) > max_chars:
+        raise ValueError(
+            f"{field} is too long: {len(value)} chars, "
+            f"max {max_chars}")
+    return value
+
+
+def _require_confidence(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        raise ValueError(
+            f"confidence must be a number between 0 and 1, got {value!r}")
+    return float(value)
+
+
+def _clamp_limit(field: str, limit, max_limit: int) -> int:
+    """Limits clamp into [0, max_limit]: negative/zero means "none"
+    (SQLite reads LIMIT -1 as unlimited — the bug this closes), an
+    over-large limit is capped, a non-integer is an error."""
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ValueError(f"{field} limit must be an integer, got {limit!r}")
+    return max(0, min(limit, max_limit))
+
+
+def _require_items(field: str, values, max_chars: int) -> list:
+    """A decision item list: bounded count, each a non-empty string
+    within the text cap. None means no items."""
+    if values is None:
+        return []
+    if not isinstance(values, (list, tuple)):
+        raise ValueError(f"{field} must be a list of strings")
+    if len(values) > MAX_LIST_ITEMS:
+        raise ValueError(
+            f"{field} has too many items: {len(values)}, "
+            f"max {MAX_LIST_ITEMS}")
+    return [_require_text(f"{field} item", v, max_chars) for v in values]
 
 
 class Mirsad:
@@ -459,6 +532,8 @@ class Mirsad:
         later in the operation rolls the new entity back with everything
         else instead of leaving it committed on its own. Standalone
         callers use entity(), which commits."""
+        _require_text("subject", name, MAX_NAME_CHARS)
+        _require_text("subject_type", type, MAX_NAME_CHARS)
         # Atomic get-or-create: the old SELECT-then-INSERT raced when
         # two seats first-wrote the same entity concurrently — both
         # saw "missing", one INSERT died on UNIQUE(name, type) and
@@ -503,6 +578,12 @@ class Mirsad:
         """Insert an episode WITHOUT committing (see _entity) and index
         its content, so recall can find the raw record a fact or decision
         traces to — not just the distilled fact."""
+        _require_text("agent", source_agent, MAX_NAME_CHARS)
+        # Internal episodes embed "subject predicate value", so allow
+        # the name caps on top of the text cap.
+        _require_text("episode", content,
+                      MAX_TEXT_CHARS + 2 * MAX_NAME_CHARS + 2)
+        _optional_text("source_ref", source_ref, MAX_REF_CHARS)
         self._bump()
         cur = self.db.execute(
             "INSERT INTO episodes(source_agent, source_ref, content, created_at) VALUES (?,?,?,?)",
@@ -516,6 +597,7 @@ class Mirsad:
         return ep_id
 
     def add_episode(self, source_agent: str, content: str, source_ref: str | None = None) -> int:
+        _require_text("episode", content, MAX_TEXT_CHARS)
         ep_id = self._add_episode(source_agent, content, source_ref)
         self.db.commit()
         return ep_id
@@ -557,6 +639,15 @@ class Mirsad:
         parts = re.split(r"[\s؟?.,،:;!«»\"'()]+", cls._norm(topic))
         return sorted({t for t in parts if len(t) >= 2 and t not in cls._STOPWORDS})
 
+    @staticmethod
+    def _fts_phrase(term: str) -> str:
+        """One FTS5 quoted phrase with embedded quotes doubled — the
+        FTS5 escaping rule. Without it a query containing '"' built an
+        unterminated string and recall crashed with OperationalError
+        (#36); operators (AND/OR/NEAR/column:) inside quotes are
+        literal text, never query syntax."""
+        return '"' + term.replace('"', '""') + '"'
+
     # SQLite refuses LIKE patterns longer than SQLITE_MAX_LIKE_PATTERN_LENGTH
     # with "LIKE or GLOB pattern too complex". Stock SQLite allows 50,000
     # bytes, but Cloudflare D1's limit is 50 BYTES — verified empirically
@@ -592,6 +683,8 @@ class Mirsad:
         return "%" + "".join(out) + "%"
 
     def add_alias(self, entity_name: str, alias: str) -> int:
+        _require_text("subject", entity_name, MAX_NAME_CHARS)
+        _require_text("alias", alias, MAX_NAME_CHARS)
         self._bump()
         eid = self._entity(entity_name)
         self.db.execute(
@@ -752,6 +845,21 @@ class Mirsad:
         caller actually checked and the value failed. The same
         applies against a pending challenger. A new value never
         inherits the old row's status or its attestations."""
+        _require_text("subject", subject, MAX_NAME_CHARS)
+        _require_text("predicate", predicate, MAX_NAME_CHARS)
+        _require_text("value", object_text, MAX_TEXT_CHARS)
+        _require_text("agent", source_agent, MAX_NAME_CHARS)
+        _require_text("subject_type", subject_type, MAX_NAME_CHARS)
+        _optional_text("source_ref", source_ref, MAX_REF_CHARS)
+        _optional_text("episode", episode, MAX_TEXT_CHARS)
+        confidence = _require_confidence(confidence)
+        if valid_from is not None and (
+                isinstance(valid_from, bool)
+                or not isinstance(valid_from, (int, float))
+                or not math.isfinite(valid_from)):
+            raise ValueError(
+                f"valid_from must be a finite epoch number, "
+                f"got {valid_from!r}")
         if verification not in VERIFICATION_VALUES:
             raise ValueError(
                 f"verification must be one of {VERIFICATION_VALUES}, "
@@ -1004,6 +1112,9 @@ class Mirsad:
         information for the owner, never a system verdict. One
         transaction, like remember_fact."""
         try:
+            _require_text("agent", agent, MAX_NAME_CHARS)
+            _optional_text("source_ref", source_ref, MAX_REF_CHARS)
+            _optional_text("note", note, MAX_TEXT_CHARS)
             if status not in ATTESTATION_VALUES:
                 raise ValueError(
                     f"status must be one of {ATTESTATION_VALUES}, "
@@ -1072,14 +1183,22 @@ class Mirsad:
         return self._fact_dict(
             row, self._attestations_for([row["id"]])[row["id"]])
 
-    def timeline(self, subject: str) -> list[dict]:
+    def timeline(self, subject: str,
+                 limit: int = MAX_TIMELINE_LIMIT) -> list[dict]:
+        """Facts for one subject, oldest first. Bounded (#36): at most
+        `limit` rows (clamped to MAX_TIMELINE_LIMIT), keeping the most
+        RECENT ones so standing values are never the part cut."""
+        limit = _clamp_limit("timeline", limit, MAX_TIMELINE_LIMIT)
         subject = self.resolve_subject(subject) or subject
         rows = self.db.execute(
             """SELECT f.*, e.name AS subject FROM facts f
                JOIN entities e ON e.id = f.subject_id
-               WHERE e.name=? ORDER BY f.valid_from, f.recorded_at""",
-            (subject,),
+               WHERE e.name=?
+               ORDER BY f.valid_from DESC, f.recorded_at DESC, f.id DESC
+               LIMIT ?""",
+            (subject, limit),
         ).fetchall()
+        rows.reverse()
         summaries = self._attestations_for([r["id"] for r in rows])
         return [self._fact_dict(r, summaries[r["id"]]) for r in rows]
 
@@ -1191,6 +1310,36 @@ class Mirsad:
         supersedes: int | None = None,
         episode: str | None = None,
     ) -> int:
+        _require_text("title", title, MAX_TITLE_CHARS)
+        _require_text("agent", made_by, MAX_NAME_CHARS)
+        _optional_text("description", description, MAX_TEXT_CHARS)
+        _optional_text("episode", episode, MAX_TEXT_CHARS)
+        if status not in DECISION_STATUSES:
+            raise ValueError(
+                f"status must be one of {DECISION_STATUSES}, "
+                f"got {status!r} ('superseded' is set by the system "
+                "when a newer decision replaces this one)")
+        reasons = _require_items("reasons", reasons, MAX_TEXT_CHARS)
+        alternatives_rejected = _require_items(
+            "alternatives_rejected", alternatives_rejected, MAX_TEXT_CHARS)
+        effects = _require_items("effects", effects, MAX_TEXT_CHARS)
+        entities = _require_items("entities", entities, MAX_NAME_CHARS)
+        if evidence is not None:
+            if not isinstance(evidence, (list, tuple)):
+                raise ValueError("evidence must be a list of "
+                                 "{text, ref} objects")
+            if len(evidence) > MAX_LIST_ITEMS:
+                raise ValueError(
+                    f"evidence has too many items: {len(evidence)}, "
+                    f"max {MAX_LIST_ITEMS}")
+            for ev in evidence:
+                if not isinstance(ev, dict):
+                    raise ValueError(
+                        "evidence items must be {text, ref} objects")
+                _require_text("evidence text", ev.get("text"),
+                              MAX_TEXT_CHARS)
+                _optional_text("evidence ref", ev.get("ref"),
+                               MAX_REF_CHARS)
         self._bump()
         ep_id = self._add_episode(made_by, episode or f"Decision: {title}") if episode else None
         cur = self.db.execute(
@@ -1242,6 +1391,8 @@ class Mirsad:
         return did
 
     def record_outcome(self, decision_id: int, outcome: str, recorded_by: str) -> None:
+        _require_text("outcome", outcome, MAX_TEXT_CHARS)
+        _require_text("agent", recorded_by, MAX_NAME_CHARS)
         if not self.db.execute(
                 "SELECT 1 FROM decisions WHERE id=?",
                 (decision_id,)).fetchone():
@@ -1298,7 +1449,7 @@ class Mirsad:
                 d["outcomes"].append({"text": it["text"], "by": it["recorded_by"]})
         return d
 
-    def why(self, topic: str) -> list[dict]:
+    def why(self, topic: str, limit: int = MAX_WHY_LIMIT) -> list[dict]:
         """Answer 'why did we choose X?' — decisions matching the topic,
         ranked by how much of the question they answer: an exact-phrase
         match weighs most, then each matched topic word (in the title,
@@ -1355,8 +1506,9 @@ class Mirsad:
                     (canonical,),
                 ).fetchall():
                     add(r["id"], 1, r["made_at"])
+        limit = _clamp_limit("why", limit, MAX_WHY_LIMIT)
         ordered = sorted(scores, key=lambda i: (-scores[i], made[i]))
-        return [self.get_decision(i) for i in ordered]
+        return [self.get_decision(i) for i in ordered[:limit]]
 
     # ---------- conflicts ----------
 
@@ -1419,6 +1571,7 @@ class Mirsad:
         Owner-only surface: this is deliberately NOT an MCP tool (see
         the CLI `resolve` command, mirroring `purge`) — an agent must
         never settle a disagreement itself."""
+        _require_text("resolution", resolution, MAX_TEXT_CHARS)
         if winner not in ("standing", "challenger"):
             raise ValueError(
                 f"winner must be 'standing' or 'challenger', got {winner!r}")
@@ -1558,7 +1711,8 @@ class Mirsad:
             for r in rows
             if not prefix_norm or self._prefix_matches(r["name"], prefix_norm)
         ]
-        return out[:max(0, limit)]
+        return out[:_clamp_limit("list_subjects", limit,
+                                  MAX_LIST_SUBJECTS_LIMIT)]
 
     # ---------- recall (hybrid: FTS + graph neighbours) ----------
 
@@ -1602,14 +1756,23 @@ class Mirsad:
         dropped rather than risk cross-project noise). Without a
         prefix, behaviour is exactly as before.
         """
+        if not isinstance(query, str):
+            raise ValueError(f"query must be a string, got {query!r}")
+        limit = _clamp_limit("recall", limit, MAX_RECALL_LIMIT)
         prefix_norm = self._norm(subject_prefix) if subject_prefix else ""
         toks = self._topic_tokens(query)
-        fts_q = " OR ".join(f'"{t}"' for t in toks) if toks else f'"{query[:200]}"'
+        # No topic tokens (query was only quotes/punctuation/stopwords):
+        # fall back to the raw text as one escaped phrase, but only if
+        # it carries a searchable character — a lone '"' has nothing
+        # to match and must return empty, not crash (#36).
+        fts_q = " OR ".join(self._fts_phrase(t) for t in toks) if toks else (
+            self._fts_phrase(query[:200].strip())
+            if any(ch.isalnum() for ch in query) else None)
         hits = self.db.execute(
             """SELECT rowid, kind, title, body FROM search_index
                WHERE search_index MATCH ? ORDER BY rank LIMIT ?""",
             (fts_q, limit),
-        ).fetchall() if query.strip() else []
+        ).fetchall() if fts_q and limit else []
         canonical = self.resolve_subject(query)
         terms = list(dict.fromkeys([query, canonical, *toks]))
         pats = [p for t in terms if (p := self._like_pattern(t))]
@@ -1660,7 +1823,10 @@ class Mirsad:
             # attributable only when its title starts with a matching
             # subject's name. Episode/decision hits have no subject in
             # the index and are dropped under a prefix (see docstring).
-            scoped = [r["subject"] for r in self.list_subjects(subject_prefix, limit=100000)]
+            scoped = [r["name"] for r in self.db.execute(
+                "SELECT name FROM entities WHERE substr("
+                "COALESCE(name_norm, lower(name)), 1, length(?)) = ?",
+                (prefix_norm, prefix_norm))]
             hits = [
                 h for h in hits
                 if h["kind"] == "fact" and any(
@@ -2173,11 +2339,22 @@ class Mirsad:
         """One verdict on a rule's findings (a round, a set, a class of
         findings). The rule entity (type 'rule') is created on first use.
         One transaction."""
+        _require_text("rule", rule, MAX_NAME_CHARS)
+        _require_text("agent", recorded_by, MAX_NAME_CHARS)
+        _optional_text("ref", ref, MAX_REF_CHARS)
+        _optional_text("evidence", evidence, MAX_TEXT_CHARS)
         if verdict not in RULE_VERDICTS:
             raise ValueError(
                 f"verdict must be one of {', '.join(RULE_VERDICTS)}; got {verdict!r}")
-        if count < 1:
-            raise ValueError("count must be >= 1")
+        if isinstance(count, bool) or not isinstance(count, int) \
+                or not 1 <= count <= 1_000_000:
+            raise ValueError("count must be an integer between 1 and 1000000")
+        if area_m2 is not None and (
+                isinstance(area_m2, bool)
+                or not isinstance(area_m2, (int, float))
+                or not math.isfinite(area_m2) or area_m2 < 0):
+            raise ValueError(
+                f"area_m2 must be a non-negative number, got {area_m2!r}")
         try:
             rid = self._resolve_entity_id(rule)
             if rid is None:
@@ -2204,6 +2381,14 @@ class Mirsad:
         its false share is >= review_false_share over >= review_min judged
         findings, or when its last stale_after outcomes hold no true one.
         Read-only: the owner selects or rejects."""
+        if isinstance(review_false_share, bool) or not isinstance(
+                review_false_share, (int, float)) or not math.isfinite(
+                review_false_share) or not 0.0 <= review_false_share <= 1.0:
+            raise ValueError(
+                "review_false_share must be a number between 0 and 1, "
+                f"got {review_false_share!r}")
+        review_min = _clamp_limit("review_min", review_min, 1_000_000)
+        stale_after = _clamp_limit("stale_after", stale_after, 1_000_000)
         # A rule belongs in the ledger if it has any recorded outcome OR an
         # open challenge against it — a rule challenged before any outcome
         # is recorded must still surface, so the owner sees it waiting.
@@ -2278,8 +2463,13 @@ class Mirsad:
         rule change always waits for the owner. The proposal is stored
         pending with a conflict carrying the evidence; resolve_conflict
         applies the ruling. One transaction."""
+        _require_text("rule", rule, MAX_NAME_CHARS)
+        _require_text("predicate", predicate, MAX_NAME_CHARS)
+        _require_text("proposed", proposed, MAX_TEXT_CHARS)
+        _require_text("agent", agent, MAX_NAME_CHARS)
         if not evidence or not evidence.strip():
             raise ValueError("a rule challenge needs evidence")
+        _require_text("evidence", evidence, MAX_TEXT_CHARS)
         rid = self._resolve_entity_id(rule)
         if rid is None:
             raise ValueError(f"no rule named {rule!r}")
