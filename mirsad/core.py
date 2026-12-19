@@ -321,6 +321,13 @@ class Mirsad:
         # (a fact pointing at a non-existent episode, an outcome attached
         # to a non-existent decision) were silently accepted.
         conn.execute("PRAGMA foreign_keys=ON")
+        # Deleted content is overwritten with zeros, not just unlinked
+        # into the freelist where the raw file still contains it (#38).
+        # Some SQLite builds default this on, most do not — set it on
+        # every connection so owner purge (and ordinary FTS unindexing)
+        # does not leave readable residue in the database file. The
+        # cost is a memset on delete; memory stores are small.
+        conn.execute("PRAGMA secure_delete=ON")
         return conn
 
     @property
@@ -2256,8 +2263,70 @@ class Mirsad:
 
     # ---------- owner-only purge (never an MCP tool) ----------
 
+    # Free-text scan exclusions for purge (#38): `meta` holds system
+    # keys (schema/graph version), not memory content — purging a term
+    # like "graph" must not delete the version rows. Enum columns hold
+    # system vocabulary, not mentions: purging "verified" or "open"
+    # must not wipe every verified fact / open conflict. Everything
+    # else textual is scanned, including columns added later.
+    _PURGE_SKIP_TABLES = frozenset({"meta"})
+    _PURGE_SKIP_COLUMNS = frozenset({
+        ("facts", "verification"), ("attestations", "status"),
+        ("decisions", "status"), ("decision_items", "kind"),
+        ("conflicts", "status"), ("rule_outcomes", "verdict"),
+        ("search_index", "kind"),
+    })
+
+    def _text_column_hits(self, db, needles) -> dict:
+        """{table: {rowid}} for every row whose free-text columns
+        mention a needle. Driven by schema introspection, not a
+        hand-kept column list (#38): the old purge scanned only the
+        columns someone remembered to list, so a term appearing only
+        in facts.source_agent / decisions.made_by / episodes.
+        source_agent / decision_items.recorded_by /
+        rule_outcomes.recorded_by survived a purge that reported
+        success. A future table/column is covered automatically;
+        purge_matching maps known tables to their cascades and
+        deletes unmapped matching rows by rowid."""
+        tables = db.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='table'"
+            " AND name NOT LIKE 'sqlite_%'").fetchall()
+        # FTS shadow tables (search_index_data/_idx/_content/...) hold
+        # the index's internal encoding, not rows to cascade; their
+        # residue is scrubbed by 'optimize' + VACUUM after the purge.
+        virtual = [r["name"] for r in tables
+                   if (r["sql"] or "").upper().startswith(
+                       "CREATE VIRTUAL TABLE")]
+        hits: dict[str, set[int]] = {}
+        for r in tables:
+            table = r["name"]
+            if table in self._PURGE_SKIP_TABLES or any(
+                    table.startswith(v + "_") for v in virtual):
+                continue
+            cols = []
+            for c in db.execute(f'PRAGMA table_info("{table}")'):
+                decl = (c["type"] or "").upper()
+                # '' is the FTS5 virtual table's untyped columns.
+                if decl and not any(t in decl for t in
+                                    ("TEXT", "CHAR", "CLOB")):
+                    continue
+                if (table, c["name"]) in self._PURGE_SKIP_COLUMNS:
+                    continue
+                cols.append(c["name"])
+            if not cols:
+                continue
+            quoted = ", ".join(f'"{c}"' for c in cols)
+            for row in db.execute(
+                    f'SELECT rowid AS _rid, {quoted} FROM "{table}"'):
+                blob = self._norm(" ".join(
+                    str(row[c]) for c in cols if row[c] is not None))
+                if any(n in blob for n in needles):
+                    hits.setdefault(table, set()).add(row["_rid"])
+        return hits
+
     def purge_matching(self, terms=(), exact_facts=(),
-                       dry_run: bool = False) -> dict:
+                       dry_run: bool = False,
+                       vacuum: bool = True) -> dict:
         # The scan and the deletes are one serialized write (#34):
         # a fact landing between them could reference a row being
         # deleted, or survive a purge it matches. Dry-run only
@@ -2266,16 +2335,33 @@ class Mirsad:
             return self._purge_matching_impl(terms, exact_facts,
                                              dry_run=True)
         with self._write_tx():
-            return self._purge_matching_impl(terms, exact_facts,
+            counts = self._purge_matching_impl(terms, exact_facts,
                                              dry_run=False)
+            return self._scrub_after_purge(counts, vacuum)
 
     def _purge_matching_impl(self, terms=(), exact_facts=(),
                              dry_run: bool = False) -> dict:
         """Permanently delete every record mentioning any of `terms`
-        (case/diacritic-insensitive substring over entity names/aliases,
-        fact subject/predicate/value, episodes, conflicts, decision
-        text and the search index), plus specific (subject, predicate)
-        facts in `exact_facts` — including superseded/pending history.
+        (case/diacritic-insensitive substring over EVERY free-text
+        column — entity names/aliases/types, fact subject/predicate/
+        value/source_agent, episodes incl. source_agent, conflicts,
+        decision text incl. made_by/recorded_by, attestations, rule
+        outcomes incl. recorded_by, and the search index; see
+        _text_column_hits for the deliberate exclusions), plus
+        specific (subject, predicate) facts in `exact_facts` —
+        including superseded/pending history.
+
+        After the deletes commit, the physical residue is scrubbed
+        (#38): secure_delete zeroes deleted content, the FTS index
+        is optimized (deleted terms leave its shadow tables), the
+        file is VACUUMed (freelist pages dropped; `vacuum=False`
+        skips this on very large stores) and the WAL is checkpoint-
+        truncated, so the purged text is gone from the raw database
+        and -wal bytes, not just from query results. The scrub runs
+        even when nothing matched, to clean residue from earlier
+        purges. Counts report `vacuumed` / `wal_truncated` so an
+        incomplete scrub (e.g. another connection holding the WAL)
+        is never silent. Dry-run touches nothing.
 
         This is the ONE true-delete path, and it is deliberately not
         exposed as an MCP tool: agents must never be able to delete
@@ -2293,11 +2379,23 @@ class Mirsad:
             return any(n in blob for n in needles)
 
         db = self.db
+        # Every free-text column in the schema (#38), unioned with the
+        # cascade logic below: the specific checks still matter where
+        # a record mentions a term only through a linked record (a
+        # fact whose SUBJECT entity matches), the generic scan covers
+        # columns the specific checks never listed (source_agent,
+        # made_by, recorded_by, entity type, ...).
+        generic = self._text_column_hits(db, needles) if needles else {}
         entities = db.execute("SELECT id, name FROM entities").fetchall()
         aliases = db.execute(
-            "SELECT entity_id, alias FROM entity_aliases").fetchall()
+            "SELECT rowid AS _rid, entity_id, alias"
+            " FROM entity_aliases").fetchall()
         bad_entities = {e["id"] for e in entities if hit(e["name"])}
+        bad_entities |= generic.get("entities", set())
         bad_entities |= {a["entity_id"] for a in aliases if hit(a["alias"])}
+        bad_entities |= {a["entity_id"] for a in aliases
+                         if a["_rid"] in generic.get("entity_aliases",
+                                                     set())}
         name_of = {e["id"]: e["name"] for e in entities}
 
         facts = db.execute(
@@ -2312,6 +2410,7 @@ class Mirsad:
             or (self._norm(name_of.get(f["subject_id"], "")),
                 self._norm(f["predicate"])) in exact
         }
+        bad_facts |= generic.get("facts", set())
 
         # Attestations go when their fact goes, or when the
         # attester / reference / note itself matches a term (a note
@@ -2323,6 +2422,7 @@ class Mirsad:
             a["id"] for a in attestations
             if a["fact_id"] in bad_facts
             or hit(a["agent"], a["source_ref"] or "", a["note"] or "")}
+        bad_attestations |= generic.get("attestations", set())
 
         decisions = db.execute(
             "SELECT id, title, description, episode_id, fts_rowid"
@@ -2331,15 +2431,18 @@ class Mirsad:
             "SELECT id, decision_id, text, ref FROM decision_items").fetchall()
         bad_decisions = {d["id"] for d in decisions
                          if hit(d["title"], d["description"])}
+        bad_decisions |= generic.get("decisions", set())
         bad_items = {i["id"] for i in items
                      if i["decision_id"] in bad_decisions
                      or hit(i["text"], i["ref"] or "")}
+        bad_items |= generic.get("decision_items", set())
 
         episodes = db.execute(
             "SELECT id, content, source_ref, fts_rowid FROM episodes"
         ).fetchall()
         bad_episodes = {e["id"] for e in episodes
                         if hit(e["content"], e["source_ref"] or "")}
+        bad_episodes |= generic.get("episodes", set())
         bad_episodes |= {f["episode_id"] for f in facts
                          if f["id"] in bad_facts and f["episode_id"]}
         bad_episodes |= {d["episode_id"] for d in decisions
@@ -2354,11 +2457,13 @@ class Mirsad:
             or c["new_fact_id"] in bad_facts
             or hit(c["subject"], c["predicate"], c["detail"],
                    c["resolution"] or "")}
+        bad_conflicts |= generic.get("conflicts", set())
 
         index_rows = db.execute(
             "SELECT rowid, title, body FROM search_index").fetchall()
         bad_index = {r["rowid"] for r in index_rows
                      if hit(r["title"], r["body"])}
+        bad_index |= generic.get("search_index", set())
         for rows, bad in ((facts, bad_facts), (decisions, bad_decisions),
                           (episodes, bad_episodes)):
             bad_index |= {r["fts_rowid"] for r in rows
@@ -2376,6 +2481,17 @@ class Mirsad:
             o["id"] for o in rule_outcome_rows
             if o["rule_id"] in bad_entities
             or hit(o["ref"] or "", o["evidence"] or "")}
+        bad_rule_outcomes |= generic.get("rule_outcomes", set())
+
+        # Tables with no cascade mapping above (added by a future
+        # schema version): matching rows are deleted by rowid rather
+        # than silently surviving. An FK error here is loud on
+        # purpose — it means the new table needs a real cascade.
+        mapped = {"entities", "entity_aliases", "facts", "attestations",
+                  "decisions", "decision_items", "episodes", "conflicts",
+                  "search_index", "rule_outcomes"}
+        other_hits = {t: ids for t, ids in generic.items()
+                      if t not in mapped and ids}
 
         counts = {"entities": len(bad_entities), "facts": len(bad_facts),
                   "decisions": len(bad_decisions),
@@ -2385,6 +2501,8 @@ class Mirsad:
                   "attestations": len(bad_attestations),
                   "rule_outcomes": len(bad_rule_outcomes),
                   "search_index": len(bad_index),
+                  "other_rows": sum(len(v) for v in other_hits.values()),
+                  "vacuumed": False, "wal_truncated": False,
                   "dry_run": dry_run}
         if dry_run:
             return counts
@@ -2407,6 +2525,11 @@ class Mirsad:
                     f"UPDATE {table} SET {column}=NULL"
                     f" WHERE {column} IN ({marks})", chunk)
 
+        # Belt and braces: _open_connection sets this, but a purge
+        # must not depend on how this connection was opened.
+        db.execute("PRAGMA secure_delete=ON")
+        for table, ids in sorted(other_hits.items()):
+            delete(table, "rowid", ids)
         delete("search_index", "rowid", bad_index)
         delete("conflicts", "id", bad_conflicts)
         delete("attestations", "id", bad_attestations)
@@ -2431,6 +2554,46 @@ class Mirsad:
         delete("episodes", "id", bad_episodes)
         self._bump()
         db.commit()
+        return counts
+      
+    def _scrub_after_purge(self, counts, vacuum):
+        db = self.db
+        
+
+        # Physical scrub (#38) — strictly AFTER the delete commit:
+        # VACUUM cannot run inside a transaction, and the WAL can
+        # only be truncated once the deletes are checkpointed.
+        # MERGE NOTE (#34): if purge_matching is wrapped in a
+        # BEGIN IMMEDIATE write transaction, this scrub must stay
+        # outside/after that wrapper, not inside it.
+        # 1. FTS 'optimize' merges index segments so deleted terms
+        #    leave the search_index shadow tables.
+        try:
+            db.execute(
+                "INSERT INTO search_index(search_index)"
+                " VALUES('optimize')")
+            db.commit()
+        except sqlite3.Error:
+            db.rollback()
+        # 2. VACUUM rebuilds the file without freelist pages.
+        if vacuum:
+            try:
+                if db.in_transaction:
+                    db.commit()
+                db.execute("VACUUM")
+                counts["vacuumed"] = True
+            except sqlite3.Error:
+                counts["vacuumed"] = False
+        # 3. Checkpoint + truncate the WAL last, so no pre-purge
+        #    frames (which contain the deleted text) remain in -wal.
+        #    busy=1 means another connection is reading; the owner
+        #    sees wal_truncated=False and can re-run the purge.
+        try:
+            busy = db.execute(
+                "PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            counts["wal_truncated"] = busy == 0
+        except sqlite3.Error:
+            counts["wal_truncated"] = False
         return counts
 
     # ---------- rule ledger (v6) ----------
