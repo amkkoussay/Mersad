@@ -183,7 +183,7 @@ raw.commit()
 raw.close()
 lm = Mirsad(db)
 check("legacy v3 migrates to schema v7, rows unmarked",
-      lm.version_info()["schema_version"] == 7
+      lm.version_info()["schema_version"] == 8
       and lm.current_fact("Legacy", "color")["verification"]
       == "unmarked")
 lm.db.close()
