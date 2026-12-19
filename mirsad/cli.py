@@ -67,12 +67,16 @@ def main() -> None:
 
     t = sub.add_parser("timeline")
     t.add_argument("subject")
+    t.add_argument("--limit", type=int, default=1000,
+                   help="max facts, most recent kept (clamped 0-1000)")
 
     w = sub.add_parser("why")
     w.add_argument("topic")
 
     r = sub.add_parser("recall")
     r.add_argument("query")
+    r.add_argument("--limit", type=int, default=10,
+                   help="max hits/facts (clamped 0-100)")
 
     sub.add_parser("conflicts")
 
@@ -113,12 +117,18 @@ def main() -> None:
                     help="exact fact to delete (repeatable)")
     pg.add_argument("--yes", action="store_true",
                     help="actually delete (default: dry-run, counts only)")
+    pg.add_argument("--no-vacuum", action="store_true",
+                    help="skip the post-purge VACUUM file rebuild "
+                         "(#38; secure_delete + WAL truncation still run)")
 
     args = p.parse_args()
     m = Mirsad(args.db)
 
     if args.cmd == "fact":
-        out = m.remember_fact(args.subject, args.predicate, args.value, source_agent=args.agent, verification=args.verification)
+        try:
+            out = m.remember_fact(args.subject, args.predicate, args.value, source_agent=args.agent, verification=args.verification)
+        except ValueError as e:
+            p.error(str(e))
     elif args.cmd == "attest":
         try:
             out = m.attest_fact(args.fact_id, args.agent, args.status,
@@ -134,11 +144,11 @@ def main() -> None:
         except ValueError as e:
             p.error(str(e))
     elif args.cmd == "timeline":
-        out = m.timeline(args.subject)
+        out = m.timeline(args.subject, limit=args.limit)
     elif args.cmd == "why":
         out = m.why(args.topic)
     elif args.cmd == "recall":
-        out = m.recall(args.query)
+        out = m.recall(args.query, limit=args.limit)
     elif args.cmd == "conflicts":
         out = m.open_conflicts()
     elif args.cmd == "resolve":
@@ -169,7 +179,8 @@ def main() -> None:
             exact.append((subject, predicate))
         if not args.term and not exact:
             p.error("purge needs at least one --term or --fact")
-        out = m.purge_matching(args.term, exact, dry_run=not args.yes)
+        out = m.purge_matching(args.term, exact, dry_run=not args.yes,
+                               vacuum=not args.no_vacuum)
         if not args.yes:
             out["note"] = ("dry-run: nothing deleted; "
                            "re-run with --yes to purge")
