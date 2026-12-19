@@ -38,7 +38,7 @@ def main():
 
     # ---------- schema ----------
     m = fresh()
-    check("schema version is 6", SCHEMA_VERSION == 6 and m._stored_schema_version(m.db) == 6)
+    check("schema version is 7", SCHEMA_VERSION == 7 and m._stored_schema_version(m.db) == 7)
     check("rule_outcomes table exists", "verdict" in m._columns(m.db, "rule_outcomes"))
 
     # ---------- record_rule_outcome ----------
@@ -106,9 +106,9 @@ def main():
     old.db.close()
     shutil.copy(p, os.path.join(d, "copy.db"))
     mig = Mirsad(os.path.join(d, "copy.db"))
-    check("v3 database migrates to v6", mig._stored_schema_version(mig.db) == 6 and "verdict" in mig._columns(mig.db, "rule_outcomes"))
+    check("v3 database migrates to v7", mig._stored_schema_version(mig.db) == 7 and "verdict" in mig._columns(mig.db, "rule_outcomes"))
     check("migration keeps existing facts", mig.current_fact("x", "y")["object"] == "z")
-    check("migration is a no-op the second time", Mirsad(os.path.join(d, "copy.db"))._stored_schema_version(mig.db) == 6)
+    check("migration is a no-op the second time", Mirsad(os.path.join(d, "copy.db"))._stored_schema_version(mig.db) == 7)
 
     # ---------- purge of a rule that has outcomes (foreign-key regression) ----------
     # rule_outcomes.rule_id is NOT NULL REFERENCES entities(id); purging the rule

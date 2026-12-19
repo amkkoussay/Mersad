@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from contextlib import contextmanager
 import time
 from datetime import datetime
 from pathlib import Path
@@ -176,7 +177,12 @@ def parse_ts(value: str) -> float:
 #   v6: rule_outcomes (structured verdicts per rule: how often a rule's
 #       findings were true, artefacts, already known, passed in use...),
 #       read back by rule_health to select and reject rules.
-SCHEMA_VERSION = 6
+#   v7: partial unique index enforcing one current fact per
+#       (subject, predicate) (#34); stores that already contain
+#       duplicate current rows from the pre-fix race are deduped
+#       first (newest recorded keeps currency, the rest close into
+#       history — nothing is deleted).
+SCHEMA_VERSION = 7
 
 # Writer-claimed verification states (#13). The system records the
 # claim, never adjudicates truth: 'verified' means the writer checked
@@ -253,6 +259,33 @@ class Mirsad:
             self._local.conn = conn
         return conn
 
+    @contextmanager
+    def _write_tx(self):
+        """Serialize one composite write across processes/threads.
+
+        BEGIN IMMEDIATE takes SQLite's writer lock BEFORE the
+        check-then-insert reads, so a concurrent writer waits
+        (busy_timeout) and then sees the winner's committed rows
+        instead of acting on the same stale snapshot. Without it,
+        8 processes writing different values as different agents
+        to a pre-existing subject produced 2-8 simultaneously
+        current facts instead of 1 current + 7 pending conflicts
+        (#34, reproduced). Nested use (a write impl calling
+        another) joins the outer transaction. Commits on success
+        if the impl has not already; rolls back on any failure."""
+        conn = self.db
+        if conn.in_transaction:
+            yield
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except Exception:
+            conn.rollback()
+            raise
+        if conn.in_transaction:
+            conn.commit()
+
     # ---------- schema migrations ----------
 
     def _stored_schema_version(self, conn: sqlite3.Connection) -> int:
@@ -298,7 +331,59 @@ class Mirsad:
         if self._stored_schema_version(conn) < 6:
             self._migrate_v6(conn)
             self._set_schema_version(conn, 6)
+        if self._stored_schema_version(conn) < 7:
+            self._migrate_v7(conn)
+            self._set_schema_version(conn, 7)
         conn.commit()
+
+    def _migrate_v7(self, conn: sqlite3.Connection) -> None:
+        # One current fact per (subject, predicate), enforced by the
+        # schema itself (#34): a partial unique index over standing
+        # rows only, so pending challengers and history stay free.
+        # The index cannot live in SCHEMA above — a fresh database
+        # has no facts.pending column until _migrate_v3 adds it.
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' "
+            "AND name='idx_facts_one_current'").fetchone()
+        if exists:
+            return
+        # Dedupe first: a store written before the write-serialization
+        # fix may already hold duplicate current rows, and creating
+        # the index over them would fail the whole migration. The
+        # newest recorded row keeps currency (the one current_fact
+        # has been returning; ties break to the highest id, matching
+        # resolve_conflict's ordering). Losers close into history —
+        # never deleted — at the keeper's valid_from, or their own
+        # valid_from if that is later, so no window goes negative.
+        # Attestations stay on the row they were made on, and open
+        # conflicts referencing a loser stay open for the owner.
+        now = _now()
+        groups = conn.execute(
+            """SELECT subject_id, predicate FROM facts
+               WHERE valid_to IS NULL AND pending=0
+               GROUP BY subject_id, predicate HAVING COUNT(*) > 1"""
+        ).fetchall()
+        for g in groups:
+            rows = conn.execute(
+                """SELECT id, valid_from, fts_rowid FROM facts
+                   WHERE subject_id=? AND predicate=?
+                   AND valid_to IS NULL AND pending=0
+                   ORDER BY recorded_at DESC, id DESC""",
+                (g["subject_id"], g["predicate"])).fetchall()
+            keeper = rows[0]
+            for loser in rows[1:]:
+                conn.execute(
+                    "UPDATE facts SET valid_to=?, expired_at=? WHERE id=?",
+                    (max(loser["valid_from"], keeper["valid_from"]),
+                     now, loser["id"]))
+                if loser["fts_rowid"] is not None:
+                    conn.execute(
+                        "DELETE FROM search_index WHERE rowid=?",
+                        (loser["fts_rowid"],))
+        conn.execute(
+            "CREATE UNIQUE INDEX idx_facts_one_current "
+            "ON facts(subject_id, predicate) "
+            "WHERE valid_to IS NULL AND pending=0")
 
     def _migrate_v6(self, conn: sqlite3.Connection) -> None:
         # A rule ledger: one row per verdict on a rule's findings, so the
@@ -477,9 +562,8 @@ class Mirsad:
         return row["id"]
 
     def entity(self, name: str, type: str = "thing") -> int:
-        eid = self._entity(name, type)
-        self.db.commit()
-        return eid
+        with self._write_tx():
+            return self._entity(name, type)
 
     def _entity_name(self, entity_id: int) -> str:
         row = self.db.execute(
@@ -516,9 +600,8 @@ class Mirsad:
         return ep_id
 
     def add_episode(self, source_agent: str, content: str, source_ref: str | None = None) -> int:
-        ep_id = self._add_episode(source_agent, content, source_ref)
-        self.db.commit()
-        return ep_id
+        with self._write_tx():
+            return self._add_episode(source_agent, content, source_ref)
 
     def _index(self, kind: str, title: str, body: str) -> int:
         return self._index_on(self.db, kind, title, body)
@@ -592,15 +675,14 @@ class Mirsad:
         return "%" + "".join(out) + "%"
 
     def add_alias(self, entity_name: str, alias: str) -> int:
-        self._bump()
-        eid = self._entity(entity_name)
-        self.db.execute(
-            "INSERT OR IGNORE INTO entity_aliases(entity_id, alias, alias_norm) VALUES (?,?,?)",
-            (eid, alias, self._norm(alias)),
-        )
-        linked = self._backfill_object_links(eid)
-        self.db.commit()
-        return linked
+        with self._write_tx():
+            self._bump()
+            eid = self._entity(entity_name)
+            self.db.execute(
+                "INSERT OR IGNORE INTO entity_aliases(entity_id, alias, alias_norm) VALUES (?,?,?)",
+                (eid, alias, self._norm(alias)),
+            )
+            return self._backfill_object_links(eid)
 
     def resolve_subject(self, name: str) -> str | None:
         """Resolve a name as an agent wrote it (any script, diacritics, case)
@@ -703,15 +785,12 @@ class Mirsad:
         half-written fact (an episode with no fact, an entity with no
         fact) can never be committed later by an unrelated write that
         happens to share this thread's connection."""
-        try:
+        with self._write_tx():
             return self._remember_fact_impl(
                 subject, predicate, object_text, source_agent,
                 subject_type=subject_type, valid_from=valid_from,
                 source_ref=source_ref, episode=episode,
                 confidence=confidence, verification=verification)
-        except Exception:
-            self.db.rollback()
-            raise
 
     def _remember_fact_impl(
         self,
@@ -1003,6 +1082,12 @@ class Mirsad:
         opens no conflict and nothing auto-wins: attestations are
         information for the owner, never a system verdict. One
         transaction, like remember_fact."""
+        with self._write_tx():
+            return self._attest_fact_impl(
+                fact_id, agent, status, source_ref, note)
+
+    def _attest_fact_impl(self, fact_id: int, agent: str, status: str,
+                          source_ref: str = "", note: str = "") -> dict:
         try:
             if status not in ATTESTATION_VALUES:
                 raise ValueError(
@@ -1166,16 +1251,13 @@ class Mirsad:
         """One transaction, like remember_fact: a failure anywhere in
         the unit (decision row, items, entity links, index) rolls the
         whole decision back instead of leaving a partial unit behind."""
-        try:
+        with self._write_tx():
             return self._record_decision_impl(
                 title, made_by, description=description, reasons=reasons,
                 evidence=evidence,
                 alternatives_rejected=alternatives_rejected,
                 effects=effects, entities=entities, status=status,
                 supersedes=supersedes, episode=episode)
-        except Exception:
-            self.db.rollback()
-            raise
 
     def _record_decision_impl(
         self,
@@ -1242,17 +1324,17 @@ class Mirsad:
         return did
 
     def record_outcome(self, decision_id: int, outcome: str, recorded_by: str) -> None:
-        if not self.db.execute(
-                "SELECT 1 FROM decisions WHERE id=?",
-                (decision_id,)).fetchone():
-            raise ValueError(f"no decision with id {decision_id}")
-        self._bump()
-        self.db.execute(
-            """INSERT INTO decision_items(decision_id, kind, text, recorded_at, recorded_by)
-               VALUES (?, 'outcome', ?, ?, ?)""",
-            (decision_id, outcome, _now(), recorded_by),
-        )
-        self.db.commit()
+        with self._write_tx():
+            if not self.db.execute(
+                    "SELECT 1 FROM decisions WHERE id=?",
+                    (decision_id,)).fetchone():
+                raise ValueError(f"no decision with id {decision_id}")
+            self._bump()
+            self.db.execute(
+                """INSERT INTO decision_items(decision_id, kind, text, recorded_at, recorded_by)
+                   VALUES (?, 'outcome', ?, ?, ?)""",
+                (decision_id, outcome, _now(), recorded_by),
+            )
 
     def get_decision(self, decision_id: int) -> dict | None:
         row = self.db.execute(
@@ -1400,6 +1482,15 @@ class Mirsad:
 
     def resolve_conflict(self, conflict_id: int, resolution: str,
                          winner: str = "standing") -> dict:
+        # Serialized like every composite write (#34): two owners
+        # ruling at once must not both apply — the second waits,
+        # then sees the conflict already resolved.
+        with self._write_tx():
+            return self._resolve_conflict_impl(
+                conflict_id, resolution, winner=winner)
+
+    def _resolve_conflict_impl(self, conflict_id: int, resolution: str,
+                               winner: str = "standing") -> dict:
         """Apply the owner's ruling — the ruling CHANGES what is current,
         it is not just a note on the conflict. winner="standing" keeps
         whatever value is current AT RULING TIME (which may differ from
@@ -2001,6 +2092,19 @@ class Mirsad:
 
     def purge_matching(self, terms=(), exact_facts=(),
                        dry_run: bool = False) -> dict:
+        # The scan and the deletes are one serialized write (#34):
+        # a fact landing between them could reference a row being
+        # deleted, or survive a purge it matches. Dry-run only
+        # reads, so it does not take the writer lock.
+        if dry_run:
+            return self._purge_matching_impl(terms, exact_facts,
+                                             dry_run=True)
+        with self._write_tx():
+            return self._purge_matching_impl(terms, exact_facts,
+                                             dry_run=False)
+
+    def _purge_matching_impl(self, terms=(), exact_facts=(),
+                             dry_run: bool = False) -> dict:
         """Permanently delete every record mentioning any of `terms`
         (case/diacritic-insensitive substring over entity names/aliases,
         fact subject/predicate/value, episodes, conflicts, decision
@@ -2178,7 +2282,7 @@ class Mirsad:
                 f"verdict must be one of {', '.join(RULE_VERDICTS)}; got {verdict!r}")
         if count < 1:
             raise ValueError("count must be >= 1")
-        try:
+        with self._write_tx():
             rid = self._resolve_entity_id(rule)
             if rid is None:
                 rid = self._entity(rule, "rule")
@@ -2189,11 +2293,8 @@ class Mirsad:
                    VALUES (?,?,?,?,?,?,?,?,?)""",
                 (rid, verdict, count, area_m2, ref, evidence, decision_id,
                  recorded_by, _now()))
-            self.db.commit()
-        except Exception:
-            self.db.rollback()
-            raise
-        return {"outcome_id": cur.lastrowid, "rule": self._entity_name(rid)}
+            return {"outcome_id": cur.lastrowid,
+                    "rule": self._entity_name(rid)}
 
     def rule_health(self, prefix: str | None = None, review_false_share: float = 0.5,
                     review_min: int = 2, stale_after: int = 3) -> dict:
@@ -2272,6 +2373,13 @@ class Mirsad:
 
     def challenge_rule(self, rule: str, predicate: str, proposed: str,
                        agent: str, evidence: str) -> dict:
+        with self._write_tx():
+            return self._challenge_rule_impl(
+                rule, predicate, proposed, agent, evidence)
+
+    def _challenge_rule_impl(self, rule: str, predicate: str,
+                             proposed: str, agent: str,
+                             evidence: str) -> dict:
         """Propose a change to a rule's standing fact (its threshold,
         tier, wording) for the owner to rule on, whoever wrote the standing
         value — remember_fact only opens a conflict across agents, but a
