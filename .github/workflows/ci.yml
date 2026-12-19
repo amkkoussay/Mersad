@@ -42,7 +42,7 @@ jobs:
       - run: .venv/bin/python test_concurrency.py
       - run: .venv/bin/python test_scaling.py
       - run: .venv/bin/python test_token_hardening.py
-        - run: .venv/bin/python test_agent_tokens.py
+      - run: .venv/bin/python test_agent_tokens.py
 
   package:
     runs-on: ubuntu-latest
