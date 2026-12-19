@@ -423,8 +423,11 @@ def timeline(
     subject: Annotated[str, Field(description=(
         "Entity name; aliases and spelling variants resolve to the "
         "canonical entity."))],
+    limit: Annotated[int, Field(description=(
+        "Maximum facts to return, most recent kept, oldest first. "
+        "Clamped to 0-1000; 0 returns none."))] = 1000,
 ) -> dict:
-    """Read every value ever recorded for one subject, oldest first.
+    """Read values recorded for one subject, oldest first (bounded).
 
     Includes superseded values and pending challengers, each with its
     validity window — use it to answer 'what changed, when, and who
@@ -434,7 +437,7 @@ def timeline(
     valid_to, recorded_at, source_agent, pending and currently_valid;
     an unknown subject returns an empty list.
     """
-    return {"facts": m.timeline(subject)}
+    return {"facts": m.timeline(subject, limit=limit)}
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -579,6 +582,9 @@ def recall(
     query: Annotated[str, Field(description=(
         "Free-text search terms, e.g. a name, topic or phrase. Keyword "
         "matching: distinctive words work better than full sentences."))],
+    limit: Annotated[int, Field(description=(
+        "Maximum text hits/facts to return. Clamped to 0-100; "
+        "0 returns none."))] = 10,
     compact: Annotated[bool, Field(description=(
         "Omit indexed copies and raw sources of facts already listed. "
         "Use fact_provenance with a fact ID to read its source."))] = False,
@@ -611,7 +617,7 @@ def recall(
     dropped, since the index cannot attribute them to a subject).
     Unfiltered recall is unchanged.
     """
-    return m.recall(query, compact=compact, subject_prefix=subject_prefix)
+    return m.recall(query, limit=limit, compact=compact, subject_prefix=subject_prefix)
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -620,7 +626,7 @@ def list_subjects(
         "Subject-name prefix to browse, e.g. 'project-x' or '' for "
         "every subject. Case and Arabic diacritics are ignored."))] = "",
     limit: Annotated[int, Field(description=(
-        "Maximum subjects to return, ordered by name."))] = 100,
+        "Maximum subjects to return, ordered by name. Clamped to 0-1000."))] = 100,
 ) -> dict:
     """Browse a namespace: list subjects by name prefix, with counts.
 
