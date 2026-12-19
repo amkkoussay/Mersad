@@ -17,7 +17,7 @@ jobs:
       - name: Lint (ruff, default ruleset)
         run: |
           .venv/bin/pip install ruff
-          .venv/bin/ruff check mirsad/ demo.py test_graph.py test_mcp.py test_hardening.py test_recall_like.py test_recall_echo.py test_annotations.py test_core_fixes.py test_discovery_namespace.py test_auth_purge.py test_json_export.py test_resolve_owner_only.py test_fact_at.py test_verification.py test_attestations.py test_rule_ledger.py test_health.py test_purge_residue.py test_input_hardening.py test_concurrency.py test_scaling.py test_token_hardening.py
+          .venv/bin/ruff check mirsad/ demo.py test_graph.py test_mcp.py test_hardening.py test_recall_like.py test_recall_echo.py test_annotations.py test_core_fixes.py test_discovery_namespace.py test_auth_purge.py test_json_export.py test_resolve_owner_only.py test_fact_at.py test_verification.py test_attestations.py test_rule_ledger.py test_health.py test_purge_residue.py test_input_hardening.py test_concurrency.py test_scaling.py test_token_hardening.py test_agent_tokens.py
       - run: .venv/bin/python demo.py
       - run: .venv/bin/python test_graph.py
       - run: .venv/bin/python test_mcp.py
@@ -42,6 +42,7 @@ jobs:
       - run: .venv/bin/python test_concurrency.py
       - run: .venv/bin/python test_scaling.py
       - run: .venv/bin/python test_token_hardening.py
+      - run: .venv/bin/python test_agent_tokens.py
 
   package:
     runs-on: ubuntu-latest

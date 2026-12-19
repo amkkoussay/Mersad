@@ -6,12 +6,15 @@ Run (stdio, for local MCP clients):
     MIRSAD_TRANSPORT=stdio MIRSAD_DB=~/mirsad.db python -m mirsad.mcp_server
 
 Every write tool takes `agent`: the name of the assistant writing
-("claude", "chatgpt", "muse", "user"...). In production this identity
-should come from the OAuth login, not from the caller — see README.
+("claude", "chatgpt", "muse", "user"...). With MIRSAD_AGENT_TOKENS
+set, that identity comes from the seat's own bearer token and a
+mismatched claim is rejected (#35); OAuth remains the roadmap item
+for hosted multi-user deployments — see SECURITY.md.
 """
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import hmac
 import os
@@ -29,6 +32,8 @@ from pathlib import Path
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
+from .agent_tokens import (SCOPE_RANK, hash_token, parse_agent_tokens,
+                           validate_agent_name)
 from .core import Mirsad, parse_ts
 from .viewer import render_viewer
 
@@ -58,23 +63,115 @@ mcp = FastMCP("mirsad", instructions=_INSTRUCTIONS, host=_HOST,
 # when HTTP leaves loopback. stdio is unaffected: whoever can spawn
 # the process already owns the database file.
 _TOKEN = os.environ.get("MIRSAD_TOKEN") or None
+# Per-agent tokens (#35 prototype): MIRSAD_AGENT_TOKENS=
+# name:token[:scope],... binds each seat to its own credential and
+# scope (read/write/owner, default write), so authorship comes from
+# authentication, not from the `agent` parameter a caller claims.
+# Malformed config fails startup loudly (parse raises) rather than
+# silently running open. MIRSAD_TOKEN alone keeps today's behaviour
+# exactly (legacy owner token, unbound name); both set = agent
+# tokens bind identity while the legacy token stays owner/unbound
+# for migration, with a startup warning. stdio is unaffected (local
+# trust), except optional MIRSAD_AGENT=name binds that seat.
+try:
+    _AGENT_TOKENS = parse_agent_tokens(
+        os.environ.get("MIRSAD_AGENT_TOKENS"))
+    _STDIO_AGENT = (validate_agent_name(os.environ["MIRSAD_AGENT"])
+                    if os.environ.get("MIRSAD_AGENT") else None)
+except ValueError as _config_error:
+    raise SystemExit(f"MIRSAD token config error: {_config_error}")
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
-def _token_ok(headers: dict, query_string: bytes = b"",
-              allow_query: bool = False) -> bool:
-    """Constant-time check of a request against MIRSAD_TOKEN.
-    No token configured = open (local-first default). The query
-    string is consulted only when allow_query (viewer page GET /);
-    everywhere else the header is the only way in."""
-    if not _TOKEN:
-        return True
+class _Identity:
+    """Who a request authenticated as. bound=True means the seat
+    name came from a per-agent token (or MIRSAD_AGENT on stdio) and
+    write tools must attribute to it; bound=False is the legacy
+    owner token / no-auth local default, where the claimed `agent`
+    parameter is trusted exactly as before #35."""
+
+    __slots__ = ("agent", "scope", "bound", "cookie_key")
+
+    def __init__(self, agent, scope, bound, cookie_key=""):
+        self.agent = agent
+        self.scope = scope
+        self.bound = bound
+        self.cookie_key = cookie_key
+
+
+_OPEN_IDENTITY = _Identity(None, "owner", False)
+_IDENTITY: contextvars.ContextVar = contextvars.ContextVar(
+    "mirsad_identity", default=None)
+
+
+def _auth_configured() -> bool:
+    return bool(_TOKEN or _AGENT_TOKENS)
+
+
+def _presented_token(headers: dict, query_string: bytes = b"",
+                     allow_query: bool = False) -> str:
     auth = headers.get(b"authorization", b"").decode("latin-1")
     presented = auth[7:] if auth.lower().startswith("bearer ") else ""
     if not presented and allow_query and query_string:
         presented = parse_qs(
             query_string.decode("latin-1")).get("token", [""])[0]
-    return bool(presented) and hmac.compare_digest(presented, _TOKEN)
+    return presented
+
+
+def _authenticate(headers: dict, query_string: bytes = b"",
+                  allow_query: bool = False) -> _Identity | None:
+    """Resolve a request to an identity, or None to refuse (401).
+    No auth configured = open local default. Every configured
+    credential is compared (no early exit) so timing does not reveal
+    which seat a guessed token nearly matched."""
+    if not _auth_configured():
+        return _OPEN_IDENTITY
+    presented = _presented_token(headers, query_string, allow_query)
+    if not presented:
+        return None
+    digest = hash_token(presented)
+    matched = None
+    for entry in _AGENT_TOKENS:
+        if hmac.compare_digest(digest, entry.token_hash):
+            matched = entry
+    legacy_ok = hmac.compare_digest(presented, _TOKEN or "\0" * 32)
+    if matched is not None:
+        return _Identity(matched.name, matched.scope, True,
+                         cookie_key=matched.token_hash)
+    if _TOKEN and legacy_ok:
+        return _Identity(None, "owner", False, cookie_key=_TOKEN)
+    return None
+
+
+def _token_ok(headers: dict, query_string: bytes = b"",
+              allow_query: bool = False) -> bool:
+    """Boolean wrapper over _authenticate (kept for callers/tests)."""
+    return _authenticate(headers, query_string, allow_query) is not None
+
+
+def _require_scope(scope: str, agent: str | None = None) -> str | None:
+    """Gate a write tool and return the effective author name.
+
+    Bound identity: scope must suffice and a claimed `agent` that
+    disagrees with the authenticated seat is rejected naming the
+    seat (silent override would hide a misconfigured client writing
+    under the wrong name for months). Unbound (legacy token, open
+    local, plain stdio): the claimed name is trusted as before.
+    MIRSAD_AGENT binds a stdio seat the same way."""
+    identity = _IDENTITY.get()
+    if identity is None and _STDIO_AGENT:
+        identity = _Identity(_STDIO_AGENT, "write", True)
+    if identity is None or not identity.bound:
+        return agent
+    if SCOPE_RANK[identity.scope] < SCOPE_RANK[scope]:
+        raise PermissionError(
+            f"seat {identity.agent!r} has {identity.scope} scope; "
+            f"this tool needs {scope} scope")
+    if agent is not None and agent.strip().lower() != identity.agent:
+        raise ValueError(
+            f"authenticated as seat {identity.agent!r} but the call "
+            f"claims agent={agent!r}: write under your own seat name")
+    return identity.agent
 
 
 # Viewer session cookie: ?token= on GET / is exchanged for this
@@ -83,23 +180,40 @@ def _token_ok(headers: dict, query_string: bytes = b"",
 # fetches (/graph, /graph/node/...) authenticate by cookie instead
 # of forwarding the token. The cookie value is an expiry signed
 # with the token (HMAC) — it is not the token, it expires on its
-# own, and rotating MIRSAD_TOKEN invalidates every cookie. It is
+# own, and rotating the presenting token invalidates its cookies. It is
 # accepted only for the viewer's read routes, never for /mcp.
 _COOKIE_NAME = "mirsad_viewer"
 _COOKIE_TTL = 12 * 60 * 60  # seconds; re-open /?token= to renew
 _COOKIE_PATHS = ("/", "/graph", "/logo.svg")
 
 
-def _cookie_value(now: float | None = None) -> str:
+def _cookie_sig(key: str, agent: str, scope: str, expiry: int) -> str:
+    # The signed payload binds agent + scope + expiry (#35): the
+    # cookie value stays "expiry.sig", and which identity it carries
+    # is recovered by which credential's key verifies — a tampered
+    # scope/agent cannot be forged without that seat's token, and
+    # removing/rotating a seat's token kills its cookies.
+    return hmac.new(key.encode(),
+                    f"viewer:{agent}:{scope}:{expiry}".encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def _cookie_value(identity: _Identity | None = None,
+                  now: float | None = None) -> str:
+    if identity is None:  # legacy owner token (pre-#35 callers)
+        identity = _Identity(None, "owner", False, cookie_key=_TOKEN or "")
     expiry = int(now if now is not None else time.time()) + _COOKIE_TTL
-    sig = hmac.new((_TOKEN or "").encode(), f"viewer:{expiry}".encode(),
-                   hashlib.sha256).hexdigest()
+    sig = _cookie_sig(identity.cookie_key,
+                      identity.agent or "owner", identity.scope, expiry)
     return f"{expiry}.{sig}"
 
 
-def _cookie_ok(headers: dict, now: float | None = None) -> bool:
-    if not _TOKEN:
-        return True
+def _cookie_identity(headers: dict,
+                     now: float | None = None) -> _Identity | None:
+    """Identity a viewer cookie carries, or None. Viewer read routes
+    only — the middleware never accepts this for /mcp."""
+    if not _auth_configured():
+        return _OPEN_IDENTITY
     raw = headers.get(b"cookie", b"").decode("latin-1")
     value = ""
     for part in raw.split(";"):
@@ -108,12 +222,26 @@ def _cookie_ok(headers: dict, now: float | None = None) -> bool:
             value = val
     expiry, _, sig = value.partition(".")
     if not expiry.isdigit() or not sig:
-        return False
+        return None
     if int(expiry) < (now if now is not None else time.time()):
-        return False
-    expected = hmac.new(_TOKEN.encode(), f"viewer:{expiry}".encode(),
-                        hashlib.sha256).hexdigest()
-    return hmac.compare_digest(sig, expected)
+        return None
+    candidates = [_Identity(e.name, e.scope, True,
+                            cookie_key=e.token_hash)
+                  for e in _AGENT_TOKENS]
+    if _TOKEN:
+        candidates.append(_Identity(None, "owner", False,
+                                    cookie_key=_TOKEN))
+    matched = None
+    for cand in candidates:  # compare all: no timing oracle per seat
+        expected = _cookie_sig(cand.cookie_key, cand.agent or "owner",
+                               cand.scope, int(expiry))
+        if hmac.compare_digest(sig, expected):
+            matched = cand
+    return matched
+
+
+def _cookie_ok(headers: dict, now: float | None = None) -> bool:
+    return _cookie_identity(headers, now) is not None
 
 
 _ALLOWED_HOSTS = _LOOPBACK | {
@@ -131,7 +259,7 @@ def _host_ok(headers: dict) -> bool:
     Host check on /mcp does not. With a token set, the token is the
     gate and any Host (e.g. a tunnel hostname) is fine. Extra hosts
     can be allowed via MIRSAD_ALLOWED_HOSTS=host1,host2."""
-    if _TOKEN:
+    if _auth_configured():
         return True
     host = headers.get(b"host", b"").decode("latin-1").lower()
     hostname = host.rsplit(":", 1)[0].strip("[]") if host else ""
@@ -174,10 +302,11 @@ class BearerTokenMiddleware:
         # the page from the token URL — it sets the session cookie and
         # redirects to the same page without the token (other params,
         # e.g. lang, are kept), so the token leaves history at once.
-        if (_TOKEN and scope["type"] == "http" and method == "GET"
-                and path == "/"
+        if (_auth_configured() and scope["type"] == "http"
+                and method == "GET" and path == "/"
                 and parse_qs(query.decode("latin-1")).get("token")):
-            if not _token_ok(headers, query, allow_query=True):
+            identity = _authenticate(headers, query, allow_query=True)
+            if identity is None:
                 await self._unauthorized(send)
                 return
             params = {k: v[0] for k, v in parse_qs(
@@ -185,7 +314,7 @@ class BearerTokenMiddleware:
             location = "/" + ("?" + urlencode(params) if params else "")
             secure = (scope.get("scheme") == "https" or headers.get(
                 b"x-forwarded-proto", b"").decode("latin-1") == "https")
-            cookie = (f"{_COOKIE_NAME}={_cookie_value()}; Path=/; "
+            cookie = (f"{_COOKIE_NAME}={_cookie_value(identity)}; Path=/; "
                       f"Max-Age={_COOKIE_TTL}; HttpOnly; SameSite=Strict"
                       + ("; Secure" if secure else ""))
             await send({"type": "http.response.start", "status": 303,
@@ -196,12 +325,21 @@ class BearerTokenMiddleware:
             return
         viewer_read = (method == "GET" and (path in _COOKIE_PATHS
                                              or path.startswith("/graph/")))
-        if scope["type"] == "http" and path != "/health" and not (
-                _token_ok(headers)
-                or (viewer_read and _cookie_ok(headers))):
-            await self._unauthorized(send)
-            return
-        await self.app(scope, receive, send)
+        identity = None
+        if scope["type"] == "http" and path != "/health":
+            identity = _authenticate(headers)
+            if identity is None and viewer_read:
+                identity = _cookie_identity(headers)
+            if identity is None:
+                await self._unauthorized(send)
+                return
+        # Bind identity for the tool wrappers (contextvar: survives
+        # the ASGI->tool call chain, unit-testable, SDK-independent).
+        reset = _IDENTITY.set(identity)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _IDENTITY.reset(reset)
 
     @staticmethod
     async def _unauthorized(send):
@@ -215,13 +353,30 @@ class BearerTokenMiddleware:
 
 
 def _warn_if_exposed(host: str) -> None:
-    if host not in _LOOPBACK and not _TOKEN:
+    if _AGENT_TOKENS:
+        seats = ", ".join(f"{e.name}({e.scope})"
+                          for e in _AGENT_TOKENS)
+        print(f"MIRSAD per-agent tokens configured for seats: {seats}",
+              file=sys.stderr)
+        short = [e.name for e in _AGENT_TOKENS if e.token_len < 16]
+        if short:
+            print("WARNING: MIRSAD_AGENT_TOKENS token(s) shorter "
+                  f"than 16 characters for seat(s): {', '.join(short)}"
+                  " — generate long random ones (`mirsad token new`).",
+                  file=sys.stderr)
+        if _TOKEN:
+            print("WARNING: both MIRSAD_AGENT_TOKENS and legacy "
+                  "MIRSAD_TOKEN are set — the legacy token still "
+                  "authenticates as unbound owner (any claimed agent "
+                  "name trusted). Drop it once every seat has its "
+                  "own token.", file=sys.stderr)
+    if host not in _LOOPBACK and not _auth_configured():
         print("WARNING: MIRSAD HTTP is binding "
               f"{host} with no MIRSAD_TOKEN set — anyone who can reach "
               "this port can read and write the whole memory. Set "
               "MIRSAD_TOKEN or bind loopback behind your own auth.",
               file=sys.stderr)
-    elif host not in _LOOPBACK and _TOKEN:
+    elif host not in _LOOPBACK and _auth_configured():
         # A token over plain HTTP is sniffable/replayable on the wire;
         # fine behind a TLS-terminating proxy/tunnel, not on a bare LAN.
         print("WARNING: MIRSAD HTTP is binding "
@@ -307,6 +462,7 @@ def remember_fact(
     reports the WRITER's verification, plus attested/
     attestation_id when your verified write attested their fact.
     """
+    agent = _require_scope("write", agent)
     return m.remember_fact(subject, predicate, value, source_agent=agent,
                            source_ref=source_ref or None,
                            verification=verification)
@@ -358,6 +514,7 @@ def attest_fact(
     agent once by latest stance. Example: attest_fact(7, "claude",
     "disputed", note="docs say the limit is 50, not 100").
     """
+    agent = _require_scope("write", agent)
     return m.attest_fact(fact_id, agent, status,
                          source_ref=source_ref, note=note)
 
@@ -503,6 +660,7 @@ def record_decision(
     attached with record_outcome. Returns {decision_id: int} — keep the
     id to attach outcomes or to supersede this decision later.
     """
+    agent = _require_scope("write", agent)
     did = m.record_decision(title, made_by=agent, description=description,
                             reasons=reasons, evidence=evidence,
                             alternatives_rejected=alternatives_rejected,
@@ -528,6 +686,7 @@ def add_alias(
     no-op (idempotent), and earlier facts naming the alias as their
     value are linked to the entity. Returns {ok: true, entity, alias}.
     """
+    _require_scope("write")  # unattributed in core; scope-gated (#35)
     m.add_alias(entity, alias)
     return {"ok": True, "entity": entity, "alias": alias}
 
@@ -554,6 +713,7 @@ def record_outcome(
     exist. Returns {ok: true}. Example: record_outcome(7, "shipped on
     time, zero regressions") closes the loop on decision 7.
     """
+    agent = _require_scope("write", agent)
     m.record_outcome(decision_id, outcome, recorded_by=agent)
     return {"ok": True}
 
@@ -712,6 +872,7 @@ def record_rule_outcome(
     record_rule_outcome('MY-LONDON:rule:unchanged-outside/OUTSIDE-MOVED',
     'passed_on_drive', 'claude', ref='ticket 13 round 5', count=154).
     """
+    agent = _require_scope("write", agent)
     return m.record_rule_outcome(rule, verdict, recorded_by=agent, ref=ref, count=count,
                                  area_m2=area_m2, evidence=evidence, decision_id=decision_id)
 
@@ -756,6 +917,7 @@ def challenge_rule(
     {conflict_id, pending_fact_id, standing}. Fails if the rule or its
     standing value does not exist, or if the proposal equals it.
     """
+    agent = _require_scope("write", agent)
     return m.challenge_rule(rule, predicate, proposed, agent, evidence)
 
 
