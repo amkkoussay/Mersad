@@ -182,8 +182,8 @@ raw.execute("UPDATE meta SET v=3 WHERE k='schema_version'")
 raw.commit()
 raw.close()
 lm = Mirsad(db)
-check("legacy v3 migrates to schema v6, rows unmarked",
-      lm.version_info()["schema_version"] == 6
+check("legacy v3 migrates to schema v7, rows unmarked",
+      lm.version_info()["schema_version"] == 7
       and lm.current_fact("Legacy", "color")["verification"]
       == "unmarked")
 lm.db.close()
