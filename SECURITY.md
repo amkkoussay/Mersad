@@ -62,18 +62,52 @@ unauthenticated callers (use the `version_info` tool).
 A secret URL alone is not authentication: hostnames are enumerable
 (DNS, certificate-transparency logs) and links leak through configs
 and chats. The token is compared in constant time and can be rotated
-by restarting with a new value. For per-agent identity, OAuth remains
-the roadmap item; the token authenticates the deployment, not the
-agent name a client claims.
+by restarting with a new value.
+
+### Per-agent tokens (#35)
+
+One shared token authenticates the deployment, not the agent: any
+holder could write under another seat's name and supersede its facts
+directly, bypassing the owner-decides conflict path. Per-agent
+tokens bind identity to the credential:
+
+```bash
+python -m mirsad.cli token new claude            # prints the env entry
+python -m mirsad.cli token new reader --scope read
+MIRSAD_AGENT_TOKENS=claude:<token>:write,reader:<token>:read
+python -m mirsad.cli token check                 # validate, no secrets printed
+```
+
+Each seat sends only its own token as `Authorization: Bearer ...`.
+The server derives authorship from the token; a write whose `agent`
+parameter disagrees with the authenticated seat is rejected naming
+the seat. Scopes: `read` (read tools + viewer), `write` (default;
++ write tools, `add_alias` included), `owner` (reserved for future
+owner-only tools so tokens issued today need no re-issuing). Seat
+names are lowercase `a-z0-9_-` (max 64); `owner` is reserved.
+Malformed config fails startup loudly; only token hashes are kept in
+memory and every credential is compared in constant time. Two
+tokens for one seat = rotation overlap; removing a seat's token and
+restarting revokes it (its viewer cookies die too — the cookie
+signature binds agent + scope + expiry to that seat's token).
+
+Migration: `MIRSAD_TOKEN` alone behaves exactly as before (legacy
+owner token, claimed agent names trusted). With both set, agent
+tokens bind identity while the legacy token stays unbound owner, and
+startup warns until it is dropped. stdio is unchanged (local trust);
+optional `MIRSAD_AGENT=name` binds a stdio seat the same way. This is
+bearer-per-seat, not OAuth — OAuth remains the roadmap item for
+hosted multi-user deployments.
 
 ## Resolving conflicts (owner only)
 
 When one agent challenges another's fact, the standing value stays
 current and the challenger waits pending. There is deliberately
 **no resolve MCP tool**: an agent must never settle a disagreement
-itself, or apply a ruling the owner never made — the shared
-`MIRSAD_TOKEN` authenticates the deployment, not the agent, so it
-cannot tell owner from agent. Agents list disputes with
+itself, or apply a ruling the owner never made. Per-agent tokens
+(#35) can now tell owner-scope from agent seats, which is the
+stepping stone to an owner ruling surface over HTTP — but until that
+is designed and shipped, ruling stays CLI-only. Agents list disputes with
 `open_conflicts`; the owner, with local shell access, rules:
 
 ```bash

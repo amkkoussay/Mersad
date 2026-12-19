@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 
+from .agent_tokens import SCOPES, new_token_entry, parse_agent_tokens
 from .core import Mirsad, parse_ts
 
 
@@ -121,7 +123,54 @@ def main() -> None:
                     help="skip the post-purge VACUUM file rebuild "
                          "(#38; secure_delete + WAL truncation still run)")
 
+    # Per-agent token helper (#35): generate/validate seat tokens.
+    # No database access — the env var is the registry.
+    tk = sub.add_parser(
+        "token", help="per-agent token helper: new/check")
+    tk_sub = tk.add_subparsers(dest="token_cmd", required=True)
+    tn = tk_sub.add_parser(
+        "new", help="generate a token entry for one seat")
+    tn.add_argument("name", help="seat name, e.g. claude")
+    tn.add_argument("--scope", choices=list(SCOPES), default="write",
+                    help="read = read-only seat, write = normal "
+                         "agent (default), owner = reserved for "
+                         "future owner-only tools")
+    tk_sub.add_parser(
+        "check", help="validate MIRSAD_AGENT_TOKENS from the "
+                      "environment (prints seats/scopes, no secrets)")
+
     args = p.parse_args()
+    if args.cmd == "token":
+        if args.token_cmd == "new":
+            try:
+                entry, token = new_token_entry(args.name, args.scope)
+            except ValueError as e:
+                p.error(str(e))
+            print("Add to the server environment (append with a "
+                  "comma if seats already exist):")
+            print(f"  MIRSAD_AGENT_TOKENS={entry}")
+            print("Give this seat's client only its token:")
+            print(f"  Authorization: Bearer {token}")
+            return
+        raw = os.environ.get("MIRSAD_AGENT_TOKENS")
+        if not raw:
+            print("MIRSAD_AGENT_TOKENS is not set"
+                  + (" (legacy MIRSAD_TOKEN is set: unbound owner)"
+                     if os.environ.get("MIRSAD_TOKEN") else
+                     " (and no MIRSAD_TOKEN: HTTP is open local)"))
+            return
+        try:
+            entries = parse_agent_tokens(raw)
+        except ValueError as e:
+            p.error(f"MIRSAD_AGENT_TOKENS invalid: {e}")
+        for e in entries:
+            warn = "  WARNING: token < 16 chars" \
+                if e.token_len < 16 else ""
+            print(f"{e.name}: scope={e.scope}{warn}")
+        if os.environ.get("MIRSAD_TOKEN"):
+            print("legacy MIRSAD_TOKEN also set: still authenticates "
+                  "as unbound owner — drop it after migration")
+        return
     m = Mirsad(args.db)
 
     if args.cmd == "fact":

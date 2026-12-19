@@ -35,72 +35,76 @@ def check(name, cond, extra=""):
 
 def _run():
     app = S.BearerTokenMiddleware(S.mcp.streamable_http_app())
-    with TestClient(app, base_url="http://127.0.0.1") as client:
-        S._TOKEN = TOKEN
-        auth = {"Authorization": f"Bearer {TOKEN}"}
+    # No `with`: entering TestClient runs the MCP lifespan, whose
+    # session manager is run-once per process; test_health already
+    # entered it under root pytest. These are middleware/viewer
+    # routes only, so no lifespan is needed here.
+    client = TestClient(app, base_url="http://127.0.0.1")
+    S._TOKEN = TOKEN
+    auth = {"Authorization": f"Bearer {TOKEN}"}
 
-        # Query token no longer authorizes data routes.
-        check("GET /graph?token= is 401",
-              client.get(f"/graph?token={TOKEN}").status_code == 401)
-        check("POST /mcp?token= is 401",
-              client.post(f"/mcp?token={TOKEN}", json={}).status_code == 401)
-        check("GET /graph/node/1?token= is 401",
-              client.get(f"/graph/node/1?token={TOKEN}").status_code == 401)
-        check("header still authorizes /graph",
-              client.get("/graph", headers=auth).status_code == 200)
-        check("wrong header is 401",
-              client.get("/graph", headers={
-                  "Authorization": "Bearer nope"}).status_code == 401)
+    # Query token no longer authorizes data routes.
+    check("GET /graph?token= is 401",
+          client.get(f"/graph?token={TOKEN}").status_code == 401)
+    check("POST /mcp?token= is 401",
+          client.post(f"/mcp?token={TOKEN}", json={}).status_code == 401)
+    check("GET /graph/node/1?token= is 401",
+          client.get(f"/graph/node/1?token={TOKEN}").status_code == 401)
+    check("header still authorizes /graph",
+          client.get("/graph", headers=auth).status_code == 200)
+    check("wrong header is 401",
+          client.get("/graph", headers={
+              "Authorization": "Bearer nope"}).status_code == 401)
 
-        # Viewer exchange: valid ?token= -> 303 clean URL + cookie.
-        r = client.get(f"/?token={TOKEN}&lang=en", follow_redirects=False)
-        check("GET /?token= redirects (303)", r.status_code == 303,
-              str(r.status_code))
-        check("redirect target drops token, keeps lang",
-              r.headers.get("location") == "/?lang=en",
-              r.headers.get("location", ""))
-        cookie = r.headers.get("set-cookie", "")
-        check("session cookie is HttpOnly + SameSite=Strict",
-              "HttpOnly" in cookie and "SameSite=Strict" in cookie, cookie)
-        check("cookie value is not the token", TOKEN not in cookie)
-        check("wrong ?token= on / is 401, no cookie",
-              client.get("/?token=nope", follow_redirects=False)
-              .status_code == 401)
+    # Viewer exchange: valid ?token= -> 303 clean URL + cookie.
+    r = client.get(f"/?token={TOKEN}&lang=en", follow_redirects=False)
+    check("GET /?token= redirects (303)", r.status_code == 303,
+          str(r.status_code))
+    check("redirect target drops token, keeps lang",
+          r.headers.get("location") == "/?lang=en",
+          r.headers.get("location", ""))
+    cookie = r.headers.get("set-cookie", "")
+    check("session cookie is HttpOnly + SameSite=Strict",
+          "HttpOnly" in cookie and "SameSite=Strict" in cookie, cookie)
+    check("cookie value is not the token", TOKEN not in cookie)
+    check("wrong ?token= on / is 401, no cookie",
+          client.get("/?token=nope", follow_redirects=False)
+          .status_code == 401)
 
-        # Cookie (stored by the client from the exchange) reads viewer
-        # data but never authorizes /mcp.
-        check("cookie authorizes viewer page",
-              client.get("/").status_code == 200)
-        check("cookie authorizes /graph",
-              client.get("/graph").status_code == 200)
-        check("cookie does NOT authorize POST /mcp",
-              client.post("/mcp", json={}).status_code == 401)
+    # Cookie (stored by the client from the exchange) reads viewer
+    # data but never authorizes /mcp.
+    check("cookie authorizes viewer page",
+          client.get("/").status_code == 200)
+    check("cookie authorizes /graph",
+          client.get("/graph").status_code == 200)
+    check("cookie does NOT authorize POST /mcp",
+          client.post("/mcp", json={}).status_code == 401)
 
-        # Tampered / expired cookies are rejected.
-        good = S._cookie_value()
-        expiry, _, sig = good.partition(".")
-        bad = f"{expiry}.{'0' * len(sig)}"
-        check("tampered cookie rejected",
-              not S._cookie_ok({b"cookie":
-                                f"{S._COOKIE_NAME}={bad}".encode()}))
-        check("expired cookie rejected",
-              not S._cookie_ok(
-                  {b"cookie": f"{S._COOKIE_NAME}={good}".encode()},
-                  now=int(expiry) + 1))
-        check("fresh cookie accepted",
-              S._cookie_ok({b"cookie":
+    # Tampered / expired cookies are rejected.
+    good = S._cookie_value()
+    expiry, _, sig = good.partition(".")
+    bad = f"{expiry}.{'0' * len(sig)}"
+    check("tampered cookie rejected",
+          not S._cookie_ok({b"cookie":
+                            f"{S._COOKIE_NAME}={bad}".encode()}))
+    check("expired cookie rejected",
+          not S._cookie_ok(
+              {b"cookie": f"{S._COOKIE_NAME}={good}".encode()},
+              now=int(expiry) + 1))
+    check("fresh cookie accepted",
+          S._cookie_ok({b"cookie":
+                        f"{S._COOKIE_NAME}={good}".encode()}))
+    S._TOKEN = "rotated-token-value-0123456789"
+    check("rotating token invalidates cookies",
+          not S._cookie_ok({b"cookie":
                             f"{S._COOKIE_NAME}={good}".encode()}))
-        S._TOKEN = "rotated-token-value-0123456789"
-        check("rotating token invalidates cookies",
-              not S._cookie_ok({b"cookie":
-                                f"{S._COOKIE_NAME}={good}".encode()}))
-        S._TOKEN = TOKEN
+    S._TOKEN = TOKEN
 
-        # /health: open, no version fingerprint.
-        r = client.get("/health")
-        check("/health 200 without token, no versions",
-              r.status_code == 200
-              and set(r.json()) == {"status", "service"}, r.text)
+    # /health: open, no version fingerprint.
+    r = client.get("/health")
+    check("/health 200 without token, no versions",
+          r.status_code == 200
+          and set(r.json()) == {"status", "service"}, r.text)
 
     # Startup warnings.
     def warns(host, token):
