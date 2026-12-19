@@ -2556,7 +2556,7 @@ class Mirsad:
         db.commit()
         return counts
       
-      def _scrub_after_purge(self, counts, vacuum):
+  def _scrub_after_purge(self, counts, vacuum):
         db = self.db
         
 
