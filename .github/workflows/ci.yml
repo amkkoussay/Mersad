@@ -40,7 +40,7 @@ jobs:
       - run: .venv/bin/python test_purge_residue.py
       - run: .venv/bin/python test_input_hardening.py
       - run: .venv/bin/python test_concurrency.py
-        - run: .venv/bin/python test_scaling.py
+      - run: .venv/bin/python test_scaling.py
 
   package:
     runs-on: ubuntu-latest
