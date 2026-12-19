@@ -39,11 +39,11 @@ def _run():
         body = r.json()
         check("health reports status ok + service",
               body.get("status") == "ok" and body.get("service") == "mirsad", str(body))
-        check("health reports schema + package version",
-              body.get("schema_version") == S.SCHEMA_VERSION
-              and bool(body.get("package_version")), str(body))
+        check("health does not fingerprint exact versions (#37)",
+              "package_version" not in body and "schema_version" not in body,
+              str(body))
         check("health leaks no memory contents (fixed key set only)",
-              set(body) == {"status", "service", "package_version", "schema_version"},
+              set(body) == {"status", "service"},
               str(sorted(body)))
 
         # 2. With a token set: /health stays open; other routes require the token.

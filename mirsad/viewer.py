@@ -83,19 +83,22 @@ VIEWER_HTML = r"""<!DOCTYPE html>
 <script>
 "use strict";
 const cv = document.getElementById('map'), ctx = cv.getContext('2d');
-// When the server runs with MIRSAD_TOKEN, the page is opened as
-// /?token=... (an address bar cannot set headers); forward it as a
-// Bearer header on every data fetch.
+// When the server runs with MIRSAD_TOKEN, the page is opened once as
+// /?token=... (an address bar cannot set headers); the server exchanges
+// that for an HttpOnly session cookie and redirects to the clean URL,
+// so normally no token is present here and fetches ride the cookie.
+// The header forward below is only a fallback.
 const TOKEN = new URLSearchParams(location.search).get('token');
 const AUTH = TOKEN ? {headers:{'Authorization':'Bearer '+TOKEN}} : undefined;
-// Language toggle: keep the existing query (e.g. ?token=...) and only flip
-// `lang`, so a token-protected viewer isn't logged out (401) by the switch.
+// Language toggle: keep the existing query and only flip `lang`
+// (dropping any token - the session cookie carries the login).
 // The static href encodes the target language; everything else is preserved.
 (function(){
   const t = document.querySelector('.langtoggle');
   if(!t) return;
   const target = new URLSearchParams(t.getAttribute('href').slice(1)).get('lang') || 'en';
   const p = new URLSearchParams(location.search);
+  p.delete('token');
   p.set('lang', target);
   t.setAttribute('href', '?' + p.toString());
 })();

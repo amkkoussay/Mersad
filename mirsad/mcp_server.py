@@ -12,11 +12,13 @@ should come from the OAuth login, not from the caller — see README.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import os
 import sys
+import time
 from typing import Annotated, Literal
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -27,8 +29,7 @@ from pathlib import Path
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
-from . import __version__
-from .core import Mirsad, parse_ts, SCHEMA_VERSION
+from .core import Mirsad, parse_ts
 from .viewer import render_viewer
 
 DB_PATH = os.environ.get("MIRSAD_DB", os.path.expanduser("~/mirsad.db"))
@@ -47,9 +48,12 @@ mcp = FastMCP("mirsad", instructions=_INSTRUCTIONS, host=_HOST,
 # Optional bearer-token auth for the HTTP transport. Unset (the
 # local-first default) = no auth, exactly as before. Set MIRSAD_TOKEN
 # and every HTTP request — MCP endpoint, viewer, /graph — must carry
-# `Authorization: Bearer <token>` (the viewer page may pass ?token=
-# instead, since a browser address bar cannot set headers; its
-# fetches then forward it as a header). This is the built-in version
+# `Authorization: Bearer <token>`. The one exception is the viewer
+# page itself (GET /): a browser address bar cannot set headers, so
+# it may pass ?token= once and is immediately redirected to the
+# clean URL with a short-lived HttpOnly session cookie (below) —
+# the token never authorizes /mcp or /graph from a query string,
+# where it would land in logs and history. This is the built-in version
 # of the "put your own authentication in front" SECURITY.md asks for
 # when HTTP leaves loopback. stdio is unaffected: whoever can spawn
 # the process already owns the database file.
@@ -57,17 +61,59 @@ _TOKEN = os.environ.get("MIRSAD_TOKEN") or None
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
-def _token_ok(headers: dict, query_string: bytes = b"") -> bool:
+def _token_ok(headers: dict, query_string: bytes = b"",
+              allow_query: bool = False) -> bool:
     """Constant-time check of a request against MIRSAD_TOKEN.
-    No token configured = open (local-first default)."""
+    No token configured = open (local-first default). The query
+    string is consulted only when allow_query (viewer page GET /);
+    everywhere else the header is the only way in."""
     if not _TOKEN:
         return True
     auth = headers.get(b"authorization", b"").decode("latin-1")
     presented = auth[7:] if auth.lower().startswith("bearer ") else ""
-    if not presented and query_string:
+    if not presented and allow_query and query_string:
         presented = parse_qs(
             query_string.decode("latin-1")).get("token", [""])[0]
     return bool(presented) and hmac.compare_digest(presented, _TOKEN)
+
+
+# Viewer session cookie: ?token= on GET / is exchanged for this
+# HttpOnly cookie + a redirect to the token-free URL, so the token
+# leaves the address bar/history at once and the viewer's own
+# fetches (/graph, /graph/node/...) authenticate by cookie instead
+# of forwarding the token. The cookie value is an expiry signed
+# with the token (HMAC) — it is not the token, it expires on its
+# own, and rotating MIRSAD_TOKEN invalidates every cookie. It is
+# accepted only for the viewer's read routes, never for /mcp.
+_COOKIE_NAME = "mirsad_viewer"
+_COOKIE_TTL = 12 * 60 * 60  # seconds; re-open /?token= to renew
+_COOKIE_PATHS = ("/", "/graph", "/logo.svg")
+
+
+def _cookie_value(now: float | None = None) -> str:
+    expiry = int(now if now is not None else time.time()) + _COOKIE_TTL
+    sig = hmac.new((_TOKEN or "").encode(), f"viewer:{expiry}".encode(),
+                   hashlib.sha256).hexdigest()
+    return f"{expiry}.{sig}"
+
+
+def _cookie_ok(headers: dict, now: float | None = None) -> bool:
+    if not _TOKEN:
+        return True
+    raw = headers.get(b"cookie", b"").decode("latin-1")
+    value = ""
+    for part in raw.split(";"):
+        name, _, val = part.strip().partition("=")
+        if name == _COOKIE_NAME:
+            value = val
+    expiry, _, sig = value.partition(".")
+    if not expiry.isdigit() or not sig:
+        return False
+    if int(expiry) < (now if now is not None else time.time()):
+        return False
+    expected = hmac.new(_TOKEN.encode(), f"viewer:{expiry}".encode(),
+                        hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
 
 
 _ALLOWED_HOSTS = _LOOPBACK | {
@@ -122,18 +168,50 @@ class BearerTokenMiddleware:
         # confirm the server is up without the token. The host/DNS-rebind
         # guard above still applies to it.
         path = scope.get("path", "") if scope["type"] == "http" else ""
-        if scope["type"] == "http" and path != "/health" and not _token_ok(
-                headers, scope.get("query_string", b"")):
-            body = b'{"error": "unauthorized"}'
-            await send({"type": "http.response.start", "status": 401,
-                        "headers": [
-                            (b"content-type", b"application/json"),
-                            (b"content-length",
-                             str(len(body)).encode()),
-                            (b"www-authenticate", b"Bearer")]})
-            await send({"type": "http.response.body", "body": body})
+        method = scope.get("method", "") if scope["type"] == "http" else ""
+        query = scope.get("query_string", b"")
+        # Viewer token exchange: a valid ?token= on GET / never serves
+        # the page from the token URL — it sets the session cookie and
+        # redirects to the same page without the token (other params,
+        # e.g. lang, are kept), so the token leaves history at once.
+        if (_TOKEN and scope["type"] == "http" and method == "GET"
+                and path == "/"
+                and parse_qs(query.decode("latin-1")).get("token")):
+            if not _token_ok(headers, query, allow_query=True):
+                await self._unauthorized(send)
+                return
+            params = {k: v[0] for k, v in parse_qs(
+                query.decode("latin-1")).items() if k != "token"}
+            location = "/" + ("?" + urlencode(params) if params else "")
+            secure = (scope.get("scheme") == "https" or headers.get(
+                b"x-forwarded-proto", b"").decode("latin-1") == "https")
+            cookie = (f"{_COOKIE_NAME}={_cookie_value()}; Path=/; "
+                      f"Max-Age={_COOKIE_TTL}; HttpOnly; SameSite=Strict"
+                      + ("; Secure" if secure else ""))
+            await send({"type": "http.response.start", "status": 303,
+                        "headers": [(b"location", location.encode()),
+                                    (b"set-cookie", cookie.encode()),
+                                    (b"content-length", b"0")]})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        viewer_read = (method == "GET" and (path in _COOKIE_PATHS
+                                             or path.startswith("/graph/")))
+        if scope["type"] == "http" and path != "/health" and not (
+                _token_ok(headers)
+                or (viewer_read and _cookie_ok(headers))):
+            await self._unauthorized(send)
             return
         await self.app(scope, receive, send)
+
+    @staticmethod
+    async def _unauthorized(send):
+        body = b'{"error": "unauthorized"}'
+        await send({"type": "http.response.start", "status": 401,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode()),
+                        (b"www-authenticate", b"Bearer")]})
+        await send({"type": "http.response.body", "body": body})
 
 
 def _warn_if_exposed(host: str) -> None:
@@ -142,6 +220,24 @@ def _warn_if_exposed(host: str) -> None:
               f"{host} with no MIRSAD_TOKEN set — anyone who can reach "
               "this port can read and write the whole memory. Set "
               "MIRSAD_TOKEN or bind loopback behind your own auth.",
+              file=sys.stderr)
+    elif host not in _LOOPBACK and _TOKEN:
+        # A token over plain HTTP is sniffable/replayable on the wire;
+        # fine behind a TLS-terminating proxy/tunnel, not on a bare LAN.
+        print("WARNING: MIRSAD HTTP is binding "
+              f"{host} with a token but no TLS in this process — if "
+              "clients reach it over plain HTTP (no TLS reverse proxy "
+              "or tunnel in front), the token travels in cleartext. "
+              "Put TLS in front before exposing it beyond loopback.",
+              file=sys.stderr)
+    if _TOKEN and len(_TOKEN) < 16:
+        # Warn, don't refuse: refusing would break existing short-token
+        # deployments at upgrade time; a loud warning lets the owner
+        # rotate on their own schedule.
+        print("WARNING: MIRSAD_TOKEN is shorter than 16 characters — "
+              "short tokens are brute-forceable. Generate a long random "
+              "one (e.g. python3 -c 'import secrets; "
+              "print(secrets.token_urlsafe(32))') and rotate.",
               file=sys.stderr)
 
 # Tool annotations, declared honestly per handler behaviour so hosts can
@@ -699,13 +795,12 @@ async def health(request: Request) -> JSONResponse:
     contents), so a monitor or an MCP client's startup check can tell
     'server up' (HTTP 200) from 'server down' (connection refused /
     no response) without the token. For memory counts use the
-    memory_stats tool. Returns {status, service, package_version,
-    schema_version}."""
+    memory_stats tool. Returns {status, service} only — exact
+    package/schema versions are deliberately not fingerprinted to
+    unauthenticated callers; use the version_info tool for those."""
     return JSONResponse({
         "status": "ok",
         "service": "mirsad",
-        "package_version": __version__,
-        "schema_version": SCHEMA_VERSION,
     })
 
 
@@ -764,8 +859,11 @@ def main(transport: str | None = None) -> None:
         _warn_if_exposed(_HOST)
         app = (mcp.streamable_http_app()
                if transport == "streamable-http" else mcp.sse_app())
+        # access_log=False: request lines would otherwise record the
+        # viewer's one-time /?token= URL (and every path) in server
+        # logs — a leaked log line must not be a leaked token.
         uvicorn.run(BearerTokenMiddleware(app), host=_HOST,
-                    port=mcp.settings.port,
+                    port=mcp.settings.port, access_log=False,
                     log_level=mcp.settings.log_level.lower())
     else:
         mcp.run(transport=transport)
