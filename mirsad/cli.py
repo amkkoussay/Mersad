@@ -113,6 +113,9 @@ def main() -> None:
                     help="exact fact to delete (repeatable)")
     pg.add_argument("--yes", action="store_true",
                     help="actually delete (default: dry-run, counts only)")
+    pg.add_argument("--no-vacuum", action="store_true",
+                    help="skip the post-purge VACUUM file rebuild "
+                         "(#38; secure_delete + WAL truncation still run)")
 
     args = p.parse_args()
     m = Mirsad(args.db)
@@ -169,7 +172,8 @@ def main() -> None:
             exact.append((subject, predicate))
         if not args.term and not exact:
             p.error("purge needs at least one --term or --fact")
-        out = m.purge_matching(args.term, exact, dry_run=not args.yes)
+        out = m.purge_matching(args.term, exact, dry_run=not args.yes,
+                               vacuum=not args.no_vacuum)
         if not args.yes:
             out["note"] = ("dry-run: nothing deleted; "
                            "re-run with --yes to purge")
