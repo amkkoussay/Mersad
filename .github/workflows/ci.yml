@@ -18,6 +18,10 @@ jobs:
         run: |
           .venv/bin/pip install ruff
           .venv/bin/ruff check mirsad/ demo.py tests/
+      - name: Dependency audit (pip-audit)
+        run: |
+          .venv/bin/pip install pip-audit
+          .venv/bin/pip-audit -r requirements.txt
       - run: .venv/bin/python demo.py
       - run: .venv/bin/python -m pytest -q
         env:
