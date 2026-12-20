@@ -25,6 +25,7 @@ What none of them do, and MIRSAD does:
 from __future__ import annotations
 
 import math
+import os
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -60,9 +61,42 @@ from .store import (  # noqa: F401  (re-exported for compatibility)
     parse_ts,
 )
 
+def _harden_file(path: str) -> None:
+    """0600 on Unix; a no-op where chmod has no POSIX meaning
+    (Windows) or the file vanished (WAL sidecars come and go).
+    The store holds the owner's whole memory: default umask
+    creation (often 0644) would let other local users read it."""
+    if os.name != "posix":
+        return
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 class Mirsad:
     def __init__(self, db_path: str | Path):
         self.db_path = str(db_path)
+        if self.db_path != ":memory:":
+            parent = os.path.dirname(os.path.abspath(self.db_path))
+            if not os.path.isdir(parent):
+                # Only a directory we create gets tightened (0700);
+                # an existing shared directory is left alone — the
+                # 0600 file mode below is the real boundary.
+                os.makedirs(parent, mode=0o700, exist_ok=True)
+                if os.name == "posix":
+                    try:
+                        os.chmod(parent, 0o700)
+                    except OSError:
+                        pass
+            if not os.path.exists(self.db_path):
+                # Create it 0600 from the first byte instead of
+                # racing sqlite's umask-based creation.
+                fd = os.open(self.db_path,
+                             os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                             0o600)
+                os.close(fd)
+            _harden_file(self.db_path)
         # One connection PER THREAD, never shared across threads: the MCP
         # server runs tool calls on a thread pool, and a single shared
         # sqlite3 connection raises ProgrammingError the moment another
@@ -109,6 +143,12 @@ class Mirsad:
         # does not leave readable residue in the database file. The
         # cost is a memset on delete; memory stores are small.
         conn.execute("PRAGMA secure_delete=ON")
+        # WAL mode creates -wal/-shm sidecars holding the same
+        # memory; tighten all three (existing stores created 0644
+        # are fixed on open too).
+        if self.db_path != ":memory:":
+            for suffix in ("", "-wal", "-shm"):
+                _harden_file(self.db_path + suffix)
         return conn
 
     @property
@@ -162,8 +202,18 @@ class Mirsad:
         )
 
     @staticmethod
-    def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
-        return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    def _quote_ident(name: str) -> str:
+        """Quote a SQL identifier from schema introspection. Table
+        and column names come from sqlite_master, which a crafted
+        database file controls — doubling embedded quotes keeps a
+        name like  x"; DROP TABLE entities; --  a plain identifier
+        instead of SQL (security audit 2026-12-20)."""
+        return '"' + str(name).replace('"', '""') + '"'
+
+    @classmethod
+    def _columns(cls, conn: sqlite3.Connection, table: str) -> set[str]:
+        return {r["name"] for r in conn.execute(
+            f"PRAGMA table_info({cls._quote_ident(table)})")}
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
         """Bring any older database to SCHEMA_VERSION, step by step.
@@ -2150,7 +2200,8 @@ class Mirsad:
                     table.startswith(v + "_") for v in virtual):
                 continue
             cols = []
-            for c in db.execute(f'PRAGMA table_info("{table}")'):
+            for c in db.execute(
+                    f"PRAGMA table_info({self._quote_ident(table)})"):
                 decl = (c["type"] or "").upper()
                 # '' is the FTS5 virtual table's untyped columns.
                 if decl and not any(t in decl for t in
@@ -2161,9 +2212,10 @@ class Mirsad:
                 cols.append(c["name"])
             if not cols:
                 continue
-            quoted = ", ".join(f'"{c}"' for c in cols)
+            quoted = ", ".join(self._quote_ident(c) for c in cols)
             for row in db.execute(
-                    f'SELECT rowid AS _rid, {quoted} FROM "{table}"'):
+                    f"SELECT rowid AS _rid, {quoted} FROM "
+                    f"{self._quote_ident(table)}"):
                 blob = self._norm(" ".join(
                     str(row[c]) for c in cols if row[c] is not None))
                 if any(n in blob for n in needles):
@@ -2359,7 +2411,8 @@ class Mirsad:
                 chunk = ids[i:i + 200]
                 marks = ",".join("?" * len(chunk))
                 db.execute(
-                    f"DELETE FROM {table} WHERE {column} IN ({marks})",
+                    f"DELETE FROM {self._quote_ident(table)} WHERE "
+                    f"{self._quote_ident(column)} IN ({marks})",
                     chunk)
 
         def nullify(table, column, ids):
@@ -2368,8 +2421,9 @@ class Mirsad:
                 chunk = ids[i:i + 200]
                 marks = ",".join("?" * len(chunk))
                 db.execute(
-                    f"UPDATE {table} SET {column}=NULL"
-                    f" WHERE {column} IN ({marks})", chunk)
+                    f"UPDATE {self._quote_ident(table)} SET "
+                    f"{self._quote_ident(column)}=NULL WHERE "
+                    f"{self._quote_ident(column)} IN ({marks})", chunk)
 
         # Belt and braces: _open_connection sets this, but a purge
         # must not depend on how this connection was opened.
@@ -2620,6 +2674,27 @@ class Mirsad:
             self.db.rollback()
             raise
         return {"conflict_id": cc.lastrowid, "pending_fact_id": fid, "standing": old["object_text"]}
+
+    def fact_subject(self, fact_id: int) -> str | None:
+        """Canonical subject name of a fact (pending included), or
+        None — lets the server namespace-check attest/provenance
+        by id without leaking the fact itself."""
+        row = self.db.execute(
+            "SELECT e.name AS subject FROM facts f"
+            " JOIN entities e ON e.id = f.subject_id WHERE f.id=?",
+            (fact_id,)).fetchone()
+        return row["subject"] if row else None
+
+    def decision_entities(self, decision_id: int) -> list[str] | None:
+        """Entity names linked to a decision, or None if the
+        decision does not exist (namespace checks on outcomes)."""
+        if self.db.execute("SELECT 1 FROM decisions WHERE id=?",
+                           (decision_id,)).fetchone() is None:
+            return None
+        return [r["name"] for r in self.db.execute(
+            "SELECT e.name FROM decision_entities de"
+            " JOIN entities e ON e.id = de.entity_id"
+            " WHERE de.decision_id=?", (decision_id,))]
 
     def stats(self) -> dict:
         def q(sql):

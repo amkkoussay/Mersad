@@ -33,7 +33,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
 from .agent_tokens import (SCOPE_RANK, hash_token, parse_agent_tokens,
-                           validate_agent_name)
+                           validate_agent_name, validate_namespaces)
 from .core import Mirsad, parse_ts
 from .viewer import render_viewer
 
@@ -69,15 +69,23 @@ _TOKEN = os.environ.get("MIRSAD_TOKEN") or None
 # authentication, not from the `agent` parameter a caller claims.
 # Malformed config fails startup loudly (parse raises) rather than
 # silently running open. MIRSAD_TOKEN alone keeps today's behaviour
-# exactly (legacy owner token, unbound name); both set = agent
-# tokens bind identity while the legacy token stays owner/unbound
-# for migration, with a startup warning. stdio is unaffected (local
-# trust), except optional MIRSAD_AGENT=name binds that seat.
+# exactly (legacy owner token, unbound name); both set = the legacy
+# token is REJECTED (security audit 2026-12-20: an unbound owner
+# credential beside bound seats lets its holder claim any agent
+# name, defeating identity binding) — drop it once seats exist.
+# A seat may also be confined to subject namespaces with an
+# @ns+ns suffix (write@project-x); the server enforces it on every
+# read and write. stdio is unaffected (local trust), except
+# optional MIRSAD_AGENT=name binds that seat and
+# MIRSAD_AGENT_NAMESPACES=ns+ns confines it.
 try:
     _AGENT_TOKENS = parse_agent_tokens(
         os.environ.get("MIRSAD_AGENT_TOKENS"))
     _STDIO_AGENT = (validate_agent_name(os.environ["MIRSAD_AGENT"])
                     if os.environ.get("MIRSAD_AGENT") else None)
+    _STDIO_NAMESPACES = (
+        validate_namespaces(os.environ["MIRSAD_AGENT_NAMESPACES"])
+        if os.environ.get("MIRSAD_AGENT_NAMESPACES") else None)
 except ValueError as _config_error:
     raise SystemExit(f"MIRSAD token config error: {_config_error}")
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
@@ -90,13 +98,18 @@ class _Identity:
     owner token / no-auth local default, where the claimed `agent`
     parameter is trusted exactly as before #35."""
 
-    __slots__ = ("agent", "scope", "bound", "cookie_key")
+    __slots__ = ("agent", "scope", "bound", "cookie_key",
+                 "namespaces")
 
-    def __init__(self, agent, scope, bound, cookie_key=""):
+    def __init__(self, agent, scope, bound, cookie_key="",
+                 namespaces=None):
         self.agent = agent
         self.scope = scope
         self.bound = bound
         self.cookie_key = cookie_key
+        # None = unrestricted; a tuple confines the seat to those
+        # subject-namespace prefixes (enforced server-side below).
+        self.namespaces = namespaces
 
 
 _OPEN_IDENTITY = _Identity(None, "owner", False)
@@ -137,8 +150,12 @@ def _authenticate(headers: dict, query_string: bytes = b"",
     legacy_ok = hmac.compare_digest(presented, _TOKEN or "\0" * 32)
     if matched is not None:
         return _Identity(matched.name, matched.scope, True,
-                         cookie_key=matched.token_hash)
-    if _TOKEN and legacy_ok:
+                         cookie_key=matched.token_hash,
+                         namespaces=matched.namespaces)
+    # Legacy token authenticates ONLY when no per-agent tokens are
+    # configured. Beside bound seats it would be an unbound owner
+    # credential able to claim any agent name (audit 2026-12-20).
+    if _TOKEN and legacy_ok and not _AGENT_TOKENS:
         return _Identity(None, "owner", False, cookie_key=_TOKEN)
     return None
 
@@ -172,6 +189,48 @@ def _require_scope(scope: str, agent: str | None = None) -> str | None:
             f"authenticated as seat {identity.agent!r} but the call "
             f"claims agent={agent!r}: write under your own seat name")
     return identity.agent
+
+
+def _identity() -> _Identity | None:
+    identity = _IDENTITY.get()
+    if identity is None and _STDIO_AGENT:
+        identity = _Identity(_STDIO_AGENT, "write", True,
+                             namespaces=_STDIO_NAMESPACES)
+    return identity
+
+
+def _namespaces() -> tuple[str, ...] | None:
+    identity = _identity()
+    return identity.namespaces if identity else None
+
+
+def _ns_allowed(subject: str | None) -> bool:
+    """Server-side namespace confinement: a scoped seat may touch
+    only subjects whose canonical name (aliases resolved, so an
+    alias cannot smuggle in an entity from another project) starts
+    with one of its namespace prefixes. Unscoped = everything."""
+    namespaces = _namespaces()
+    if namespaces is None:
+        return True
+    if not subject:
+        return False
+    canonical = m.resolve_subject(subject) or subject
+    norm = m._norm(canonical)
+    return any(norm == ns or norm.startswith(ns + ":")
+               or norm.startswith(ns + "/") or norm.startswith(ns)
+               for ns in namespaces)
+
+
+def _require_ns(subject: str, what: str = "subject") -> None:
+    if not _ns_allowed(subject):
+        raise PermissionError(
+            f"seat is confined to namespace(s) "
+            f"{', '.join(_namespaces() or ())}; {what} {subject!r} "
+            "is outside them")
+
+
+def _decision_ns_ok(entities) -> bool:
+    return bool(entities) and all(_ns_allowed(e) for e in entities)
 
 
 # Viewer session cookie: ?token= on GET / is exchanged for this
@@ -226,9 +285,10 @@ def _cookie_identity(headers: dict,
     if int(expiry) < (now if now is not None else time.time()):
         return None
     candidates = [_Identity(e.name, e.scope, True,
-                            cookie_key=e.token_hash)
+                            cookie_key=e.token_hash,
+                            namespaces=e.namespaces)
                   for e in _AGENT_TOKENS]
-    if _TOKEN:
+    if _TOKEN and not _AGENT_TOKENS:
         candidates.append(_Identity(None, "owner", False,
                                     cookie_key=_TOKEN))
     matched = None
@@ -366,10 +426,10 @@ def _warn_if_exposed(host: str) -> None:
                   file=sys.stderr)
         if _TOKEN:
             print("WARNING: both MIRSAD_AGENT_TOKENS and legacy "
-                  "MIRSAD_TOKEN are set — the legacy token still "
-                  "authenticates as unbound owner (any claimed agent "
-                  "name trusted). Drop it once every seat has its "
-                  "own token.", file=sys.stderr)
+                  "MIRSAD_TOKEN are set — the legacy token is "
+                  "REJECTED while per-agent tokens exist (it would "
+                  "bypass seat identity binding). Remove "
+                  "MIRSAD_TOKEN from the config.", file=sys.stderr)
     if host not in _LOOPBACK and not _auth_configured():
         print("WARNING: MIRSAD HTTP is binding "
               f"{host} with no MIRSAD_TOKEN set — anyone who can reach "
@@ -463,6 +523,7 @@ def remember_fact(
     attestation_id when your verified write attested their fact.
     """
     agent = _require_scope("write", agent)
+    _require_ns(subject)
     return m.remember_fact(subject, predicate, value, source_agent=agent,
                            source_ref=source_ref or None,
                            verification=verification)
@@ -515,6 +576,7 @@ def attest_fact(
     "disputed", note="docs say the limit is 50, not 100").
     """
     agent = _require_scope("write", agent)
+    _require_ns(m.fact_subject(fact_id) or "", "fact subject")
     return m.attest_fact(fact_id, agent, status,
                          source_ref=source_ref, note=note)
 
@@ -544,6 +606,8 @@ def current_fact(
     "deadline") returns the standing deadline fact, or null if none was
     ever recorded.
     """
+    if not _ns_allowed(subject):
+        return None  # outside the seat namespaces: as if absent
     return m.current_fact(subject, predicate)
 
 
@@ -570,8 +634,10 @@ def fact_at(
     Returns the same fact record as current_fact, or null when no
     value was valid at that moment. An unparseable `at` is an error,
     never a silent null. Example: fact_at("project-x", "deadline",
-    "2026-12-01") returns the deadline valid at the start of that day.
+    valid at the start of that day.
     """
+    if not _ns_allowed(subject):
+        return None
     return m.fact_at(subject, predicate, parse_ts(at))
 
 
@@ -594,6 +660,8 @@ def timeline(
     valid_to, recorded_at, source_agent, pending and currently_valid;
     an unknown subject returns an empty list.
     """
+    if not _ns_allowed(subject):
+        return {"facts": []}
     return {"facts": m.timeline(subject, limit=limit)}
 
 
@@ -615,6 +683,10 @@ def subject_brief(
     open_conflicts, decisions, timeline}; found is false (with empty
     lists) when the subject is unknown.
     """
+    if not _ns_allowed(subject):
+        return {"subject": subject, "type": None, "found": False,
+                "current_facts": [], "pending_candidates": [],
+                "open_conflicts": [], "decisions": [], "timeline": []}
     return m.subject_brief(subject)
 
 
@@ -661,6 +733,11 @@ def record_decision(
     id to attach outcomes or to supersede this decision later.
     """
     agent = _require_scope("write", agent)
+    if _namespaces() is not None and not _decision_ns_ok(entities):
+        raise PermissionError(
+            "namespace-scoped seat must link the decision to "
+            "entities inside its namespace(s) "
+            f"{', '.join(_namespaces() or ())}")
     did = m.record_decision(title, made_by=agent, description=description,
                             reasons=reasons, evidence=evidence,
                             alternatives_rejected=alternatives_rejected,
@@ -687,6 +764,8 @@ def add_alias(
     value are linked to the entity. Returns {ok: true, entity, alias}.
     """
     _require_scope("write")  # unattributed in core; scope-gated (#35)
+    _require_ns(entity, "entity")
+    _require_ns(alias, "alias")
     m.add_alias(entity, alias)
     return {"ok": True, "entity": entity, "alias": alias}
 
@@ -714,6 +793,11 @@ def record_outcome(
     time, zero regressions") closes the loop on decision 7.
     """
     agent = _require_scope("write", agent)
+    if _namespaces() is not None and not _decision_ns_ok(
+            m.decision_entities(decision_id)):
+        raise PermissionError(
+            "decision is outside the seat namespace(s) "
+            f"{', '.join(_namespaces() or ())}")
     m.record_outcome(decision_id, outcome, recorded_by=agent)
     return {"ok": True}
 
@@ -734,7 +818,11 @@ def why(
     Read-only and idempotent. Returns {decisions: [...]}, empty when
     nothing matches.
     """
-    return {"decisions": m.why(topic)}
+    decisions = m.why(topic)
+    if _namespaces() is not None:
+        decisions = [d for d in decisions
+                     if _decision_ns_ok(d.get("entities"))]
+    return {"decisions": decisions}
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -777,7 +865,37 @@ def recall(
     dropped, since the index cannot attribute them to a subject).
     Unfiltered recall is unchanged.
     """
-    return m.recall(query, limit=limit, compact=compact, subject_prefix=subject_prefix)
+    namespaces = _namespaces()
+    if namespaces is None:
+        return m.recall(query, limit=limit, compact=compact,
+                        subject_prefix=subject_prefix)
+    # Scoped seat: recall runs once per allowed namespace and the
+    # results merge; a caller prefix outside them sees nothing.
+    prefixes = [ns for ns in namespaces
+                if not subject_prefix
+                or m._norm(subject_prefix).startswith(ns)
+                or ns.startswith(m._norm(subject_prefix))]
+    merged = {"query": query, "text_hits": [], "facts": [],
+              "decisions": [], "conflicts": []}
+    seen_facts, seen_decisions = set(), set()
+    for ns in prefixes:
+        part = m.recall(query, limit=limit, compact=compact,
+                        subject_prefix=subject_prefix or ns)
+        for hit in part.get("text_hits", []):
+            if hit not in merged["text_hits"]:
+                merged["text_hits"].append(hit)
+        for fact in part.get("facts", []):
+            if fact.get("id") not in seen_facts:
+                seen_facts.add(fact.get("id"))
+                merged["facts"].append(fact)
+        for dec in part.get("decisions", []):
+            if dec.get("id") not in seen_decisions:
+                seen_decisions.add(dec.get("id"))
+                merged["decisions"].append(dec)
+        for conf in part.get("conflicts", []):
+            if conf not in merged["conflicts"]:
+                merged["conflicts"].append(conf)
+    return merged
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -800,7 +918,10 @@ def list_subjects(
     standing facts each holds. Pair with recall(subject_prefix=...)
     to search inside one namespace only.
     """
-    return {"prefix": prefix, "subjects": m.list_subjects(prefix, limit=limit)}
+    subjects = m.list_subjects(prefix, limit=limit)
+    if _namespaces() is not None:
+        subjects = [x for x in subjects if _ns_allowed(x["subject"])]
+    return {"prefix": prefix, "subjects": subjects}
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -815,6 +936,8 @@ def fact_provenance(
     stance ever appended, oldest first. Read-only and idempotent.
     Unknown facts and pending challengers return null.
     """
+    if not _ns_allowed(m.fact_subject(fact_id)):
+        return None
     return m.fact_provenance(fact_id)
 
 
@@ -839,7 +962,11 @@ def open_conflicts() -> dict:
     (standing_attestations / challenger_attestations) so the owner
     rules with who checked what — neither ever auto-wins.
     """
-    return {"conflicts": m.open_conflicts()}
+    conflicts = m.open_conflicts()
+    if _namespaces() is not None:
+        conflicts = [c for c in conflicts
+                     if _ns_allowed(c.get("subject"))]
+    return {"conflicts": conflicts}
 
 
 @mcp.tool(annotations=_WRITE_NEW)
@@ -873,6 +1000,7 @@ def record_rule_outcome(
     'passed_on_drive', 'claude', ref='ticket 13 round 5', count=154).
     """
     agent = _require_scope("write", agent)
+    _require_ns(rule, "rule")
     return m.record_rule_outcome(rule, verdict, recorded_by=agent, ref=ref, count=count,
                                  area_m2=area_m2, evidence=evidence, decision_id=decision_id)
 
@@ -893,7 +1021,12 @@ def rule_health(
     true finding, or a challenge is open. Read-only and idempotent.
     Returns {rules: [...], verdicts, false_verdicts, true_verdicts}.
     """
-    return m.rule_health(prefix)
+    health = m.rule_health(prefix)
+    if _namespaces() is not None:
+        health["rules"] = [r for r in health.get("rules", [])
+                           if _ns_allowed(r.get("rule")
+                                          or r.get("name") or "")]
+    return health
 
 
 @mcp.tool(annotations=_WRITE_NEW)
@@ -918,6 +1051,7 @@ def challenge_rule(
     standing value does not exist, or if the proposal equals it.
     """
     agent = _require_scope("write", agent)
+    _require_ns(rule, "rule")
     return m.challenge_rule(rule, predicate, proposed, agent, evidence)
 
 
@@ -936,6 +1070,15 @@ def memory_stats() -> dict:
     (reuse yours instead of inventing a variant). Example result on a
     fresh store: every count is 0 and agents is empty.
     """
+    if _namespaces() is not None:
+        # Global counts/agents would leak other projects' shape;
+        # a scoped seat gets only its own subject count.
+        subjects = [x for x in m.list_subjects("", limit=1000)
+                    if _ns_allowed(x["subject"])]
+        return {"entities": len(subjects),
+                "facts_current": sum(x["facts_current"]
+                                     for x in subjects),
+                "namespaces": list(_namespaces() or ())}
     return m.stats()
 
 
@@ -988,6 +1131,10 @@ async def graph_json(request: Request) -> JSONResponse:
     fetches them per click from /graph/node/{id}. A poll that passes
     ?v=<last seen version> gets a tiny {"unchanged": true} reply when
     nothing was written since, instead of the full snapshot."""
+    if _namespaces() is not None:
+        return JSONResponse(
+            {"error": "viewer map is not available to "
+                      "namespace-scoped seats"}, status_code=403)
     v = request.query_params.get("v")
     current = m.graph_version()
     if v is not None and v.isdigit() and int(v) == current:
@@ -1000,6 +1147,10 @@ async def graph_node_json(request: Request) -> JSONResponse:
     """One node's story (entity facts / full decision chain), fetched
     when a viewer clicks it. Value nodes are derived client-side from
     the snapshot's edges and return 404 here by design."""
+    if _namespaces() is not None:
+        return JSONResponse(
+            {"error": "viewer map is not available to "
+                      "namespace-scoped seats"}, status_code=403)
     detail = m.graph_node_detail(request.path_params["node_id"])
     if detail is None:
         return JSONResponse({"error": "unknown node"}, status_code=404)

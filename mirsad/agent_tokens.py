@@ -1,10 +1,15 @@
 """Per-agent bearer tokens (#35 prototype).
 
-`MIRSAD_AGENT_TOKENS=name:token[:scope],...` gives every seat its
-own credential so the server — not the caller — decides which agent
-a write is attributed to. Scopes are read / write / owner (default
-write); owner is reserved for future owner-only tools so tokens
-issued today do not need re-issuing when those land.
+`MIRSAD_AGENT_TOKENS=name:token[:scope[@ns+ns]],...` gives every
+seat its own credential so the server — not the caller — decides
+which agent a write is attributed to. Scopes are read / write /
+owner (default write); owner is reserved for future owner-only
+tools so tokens issued today do not need re-issuing when those
+land. The optional `@ns+ns` suffix restricts the seat to subject
+namespaces (subject-name prefixes, e.g. `write@project-x`): the
+server enforces it on reads and writes, so a scoped seat cannot
+see or touch another project's memory. No suffix = full access,
+exactly as before.
 
 Only SHA-256 hashes of tokens are kept after parsing. Parsing is
 strict: a malformed entry, a reserved/duplicate name, or a token
@@ -28,6 +33,23 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 # in logs and cookie payloads. "user" stays allowed: existing stores
 # already use it as a real seat (decisions made_by user).
 RESERVED_NAMES = {"owner"}
+_NS_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]{0,127}$")
+
+
+def validate_namespaces(raw: str) -> tuple[str, ...]:
+    """Parse an `@ns+ns` suffix into normalized namespace prefixes."""
+    out = []
+    for chunk in raw.split("+"):
+        ns = chunk.strip().lower().rstrip("/:")
+        if not _NS_RE.match(ns):
+            raise ValueError(
+                f"invalid namespace {chunk!r}: use a subject-name "
+                "prefix of a-z, 0-9, '.', '_', '-' or '/'")
+        if ns not in out:
+            out.append(ns)
+    if not out:
+        raise ValueError("empty namespace restriction after '@'")
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -36,6 +58,9 @@ class AgentToken:
     scope: str
     token_hash: str  # sha256 hexdigest; the token itself is dropped
     token_len: int   # kept only for the short-token startup warning
+    # Subject-namespace prefixes this seat is confined to, or None
+    # for unrestricted (the pre-isolation behaviour).
+    namespaces: tuple[str, ...] | None = None
 
 
 def validate_agent_name(name: str) -> str:
@@ -82,7 +107,16 @@ def parse_agent_tokens(raw: str | None) -> tuple[AgentToken, ...]:
             raise ValueError(
                 f"MIRSAD_AGENT_TOKENS entry for {name!r} has an "
                 "empty or whitespace-containing token")
-        scope = parts[2].strip().lower() if len(parts) == 3 else "write"
+        scope_part = (parts[2].strip().lower()
+                      if len(parts) == 3 else "write")
+        scope, at, ns_raw = scope_part.partition("@")
+        namespaces = None
+        if at:
+            try:
+                namespaces = validate_namespaces(ns_raw)
+            except ValueError as e:
+                raise ValueError(
+                    f"MIRSAD_AGENT_TOKENS entry for {name!r}: {e}")
         if scope not in SCOPES:
             raise ValueError(
                 f"MIRSAD_AGENT_TOKENS entry for {name!r} has "
@@ -93,22 +127,32 @@ def parse_agent_tokens(raw: str | None) -> tuple[AgentToken, ...]:
                 "MIRSAD_AGENT_TOKENS reuses one token for "
                 f"{seen_hashes[digest]!r} and {name!r}: every seat "
                 "needs its own token, or identity binding is moot")
-        if scope_by_name.get(name, scope) != scope:
+        if scope_by_name.get(name, (scope, namespaces)) != (
+                scope, namespaces):
             raise ValueError(
-                f"MIRSAD_AGENT_TOKENS gives {name!r} two scopes "
-                f"({scope_by_name[name]} and {scope}): one seat, "
-                "one scope (two tokens for rotation must agree)")
+                f"MIRSAD_AGENT_TOKENS gives {name!r} two "
+                "scope/namespace sets: one seat, one scope and one "
+                "namespace restriction (two tokens for rotation "
+                "must agree)")
         seen_hashes[digest] = name
-        scope_by_name[name] = scope
-        entries.append(AgentToken(name, scope, digest, len(token)))
+        scope_by_name[name] = (scope, namespaces)
+        entries.append(AgentToken(name, scope, digest, len(token),
+                                  namespaces))
     return tuple(entries)
 
 
-def new_token_entry(name: str, scope: str = "write") -> tuple[str, str]:
-    """Generate (env_entry, token) for a seat: name:token:scope."""
+def new_token_entry(name: str, scope: str = "write",
+                    namespaces: tuple[str, ...] | None = None
+                    ) -> tuple[str, str]:
+    """Generate (env_entry, token) for a seat:
+    name:token:scope[@ns+ns]."""
     normalized = validate_agent_name(name)
     if scope not in SCOPES:
         raise ValueError(
             f"unknown scope {scope!r} (use read, write or owner)")
+    suffix = ""
+    if namespaces:
+        suffix = "@" + "+".join(
+            validate_namespaces("+".join(namespaces)))
     token = secrets.token_urlsafe(32)
-    return f"{normalized}:{token}:{scope}", token
+    return f"{normalized}:{token}:{scope}{suffix}", token

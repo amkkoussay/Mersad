@@ -92,12 +92,39 @@ restarting revokes it (its viewer cookies die too — the cookie
 signature binds agent + scope + expiry to that seat's token).
 
 Migration: `MIRSAD_TOKEN` alone behaves exactly as before (legacy
-owner token, claimed agent names trusted). With both set, agent
-tokens bind identity while the legacy token stays unbound owner, and
-startup warns until it is dropped. stdio is unchanged (local trust);
-optional `MIRSAD_AGENT=name` binds a stdio seat the same way. This is
-bearer-per-seat, not OAuth — OAuth remains the roadmap item for
-hosted multi-user deployments.
+owner token, claimed agent names trusted). With both set, the
+legacy token is **rejected** (security audit 2026-12-20): beside
+bound seats an unbound owner credential would let its holder claim
+any agent name, defeating identity binding. Remove `MIRSAD_TOKEN`
+once seats exist; startup warns while it is still set. stdio is
+unchanged (local trust); optional `MIRSAD_AGENT=name` binds a
+stdio seat the same way. This is bearer-per-seat, not OAuth —
+OAuth remains the roadmap item for hosted multi-user deployments.
+
+### Namespace isolation per seat
+
+A seat can be confined to subject namespaces (subject-name
+prefixes) with an `@ns+ns` suffix on its scope:
+
+```bash
+MIRSAD_AGENT_TOKENS=scoped:<token>:write@project-x,reader:<token>:read@project-x+project-y
+```
+
+The server enforces the restriction on every tool: reads outside
+the namespaces return as if absent, writes outside are rejected,
+recall/list/conflicts/why are filtered, decisions must link to
+in-namespace entities, and the viewer map is unavailable to scoped
+seats. Aliases resolve before the check, so an alias cannot smuggle
+another project's entity in. No suffix = unrestricted, exactly as
+before. For stdio, `MIRSAD_AGENT_NAMESPACES=ns+ns` confines the
+`MIRSAD_AGENT` seat the same way.
+
+### Database file permissions
+
+The SQLite store (and its `-wal`/`-shm` sidecars) is created and
+kept at mode `0600` on Unix; a parent directory the server creates
+is `0700`. Existing world-readable stores are tightened on open.
+On Windows the chmod is a no-op — protect the file with NTFS ACLs.
 
 ## Resolving conflicts (owner only)
 

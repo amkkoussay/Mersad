@@ -5,8 +5,9 @@ own credential: a write claiming another seat's name is rejected,
 so cross-agent impersonation (superseding someone else's standing
 fact by claiming their name) is impossible; the honest challenge
 path (conflict for the owner) is what remains. Read-scope seats
-cannot write; the legacy MIRSAD_TOKEN keeps today's unbound-owner
-behaviour; viewer cookies carry the presenting seat's identity.
+cannot write; the legacy MIRSAD_TOKEN alone keeps unbound-owner
+behaviour but is rejected beside per-agent tokens (audit
+2026-12-20); viewer cookies carry the presenting seat's identity.
 """
 import os
 import sys
@@ -173,11 +174,11 @@ def _run():
           out["pending"] is False)
     S._IDENTITY.reset(reset)
 
-    # Both set: agent tokens bind, legacy still owner/unbound.
+    # Both set: legacy token is REJECTED (it would bypass seat
+    # identity binding — security audit 2026-12-20).
     S._AGENT_TOKENS = entries
     reset, ident = as_seat(LEGACY)
-    check("both set: legacy still unbound owner (migration)",
-          ident.scope == "owner" and not ident.bound)
+    check("both set: legacy token rejected", ident is None)
     S._IDENTITY.reset(reset)
     reset, ident = as_seat(CLAUDE)
     err = raises(S.remember_fact, "Legacy", "mode", "x", agent="user")
