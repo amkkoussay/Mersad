@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## Unreleased (0.4.0, not yet published)
 
 ### Changed
-- **License clarified (attribution + anti-rebranding):** MIRSAD's code may be used, copied, modified, and incorporated into other projects, and personal trial is expressly allowed, under two conditions only: any use in another project must clearly credit "MIRSAD by Koussay Mehdouani" with a link to the original repository (using the code without naming the author is prohibited), and MIRSAD itself may not be republished or rebranded under another name. This does not revoke MIT rights in earlier versions already released under MIT; those rights apply only to those copies.
+- **License: Apache-2.0.** The code moved from the custom attribution + anti-rebranding license to Apache-2.0, with attribution in NOTICE and the MIRSAD name protected by TRADEMARK.md. Earlier MIT releases remain MIT for those copies. README reordered (what it is, when you don't need it, A/B numbers by the benchmarks), tests moved to tests/ with pytest CI, store.py split out of core.py, version 0.4.0 (unpublished).
 
 ### Added
 - Per-agent tokens (#35): `MIRSAD_AGENT_TOKENS=name:token[:scope],...` binds each seat to its own bearer credential and scope (read/write/owner, default write), so authorship comes from authentication — a write whose `agent` parameter disagrees with the authenticated seat is rejected, making cross-agent impersonation (superseding another seat's fact by claiming its name) impossible; the honest conflict path remains. Read-scope seats cannot write (`add_alias` included); owner scope is reserved for future owner-only tools. Malformed config fails startup; only token hashes are kept; two tokens per seat allow rotation; viewer cookies bind agent+scope+expiry to the presenting seat's token. `MIRSAD_TOKEN` alone is unchanged (legacy unbound owner); both set migrates seat-by-seat with a startup warning. CLI: `mirsad token new <name> [--scope]` / `token check`. Optional `MIRSAD_AGENT=name` binds a stdio seat; plain stdio unchanged. No schema change.

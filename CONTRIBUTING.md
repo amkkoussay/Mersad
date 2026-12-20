@@ -24,7 +24,7 @@ fastest.
   command must answer an MCP handshake).
 - **Lint clean.** The project lints with ruff's default ruleset
   (`select = ["E4", "E7", "E9", "F"]` in `pyproject.toml`). Run
-  `ruff check mirsad/ demo.py test_*.py` before pushing.
+  `ruff check mirsad/ demo.py tests/` before pushing.
 - **No private data.** Never commit a real memory database, tokens, or
   personal information. Test fixtures use invented data only.
 
@@ -33,12 +33,12 @@ fastest.
 ```bash
 python3 -m venv .venv && .venv/bin/pip install "mcp[cli]<2"
 .venv/bin/python demo.py
-.venv/bin/python test_graph.py
-.venv/bin/python test_mcp.py
-.venv/bin/python test_hardening.py
-.venv/bin/python test_recall_like.py
-.venv/bin/python test_recall_echo.py
-.venv/bin/python test_annotations.py
+.venv/bin/python tests/test_graph.py
+.venv/bin/python tests/test_mcp.py
+.venv/bin/python tests/test_hardening.py
+.venv/bin/python tests/test_recall_like.py
+.venv/bin/python tests/test_recall_echo.py
+.venv/bin/python tests/test_annotations.py
 ```
 
 ## Reporting bugs and security issues
@@ -49,15 +49,11 @@ python3 -m venv .venv && .venv/bin/pip install "mcp[cli]<2"
 
 ## Ownership and license terms
 
-MIRSAD is owned by Koussay Mehdouani and licensed under the MIRSAD
-Attribution and Anti-Rebranding License (see [LICENSE](LICENSE)): code may
-be reused in other projects only with clear credit to "MIRSAD by Koussay
-Mehdouani", and MIRSAD itself may not be republished under another name.
+MIRSAD is created and maintained by Koussay Mehdouani. The code is
+licensed under the Apache License 2.0 (see [LICENSE](LICENSE) and
+[NOTICE](NOTICE)); the MIRSAD name and branding are protected by
+[TRADEMARK.md](TRADEMARK.md).
 
-Contributions are accepted only if you agree, in writing in the pull
-request, to assign to Koussay Mehdouani all rights in your contribution
-(or, where assignment is not possible, to grant him a perpetual,
-worldwide, royalty-free license to use, modify, and distribute it under
-any terms). You will be credited by name. Contributions without this
-agreement will not be merged. Do not submit material you do not have the
-right to contribute.
+By submitting a contribution, you agree it is licensed under the same
+Apache License 2.0. You will be credited by name. Do not submit
+material you do not have the right to contribute.

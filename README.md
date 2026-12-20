@@ -4,7 +4,7 @@
 
 ![MIRSAD — one memory for every AI agent](assets/banner.svg)
 
-![License: Attribution + Anti-Rebranding](https://img.shields.io/badge/License-Attribution%20%2B%20Anti--Rebranding-8B0000.svg)
+![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-8FC1F0.svg)
 ![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP-DBE7F5.svg)
 ![Local-first](https://img.shields.io/badge/Local--first-yes-58D68A.svg)
@@ -21,51 +21,30 @@
 </p>
 <p align="center"><sub>Live MCP tool calls against a fictional demo workspace — no real data.</sub></p>
 
-> **MIRSAD** is a shared, living memory hub for AI agents — one local
-> store that Claude, ChatGPT and any MCP client can all read and write.
-> Bi-temporal facts (nothing is ever silently overwritten), decisions stored
-> as first-class units with their reasons, evidence and outcomes, and
-> cross-agent conflicts that only the owner resolves. It ships with a live
-> graph view: open the local page and watch your agents' memory grow as a
-> network while they work. Local-first · MCP-native · SQLite/D1 · no heavy
-> infrastructure, no LLM needed in the write path.
->
-> _Keywords: MCP server, AI agent memory, shared memory, temporal knowledge
-> graph, decision log, Claude, ChatGPT, SQLite, local-first._
+## What it is
 
-## When two agents disagree, you decide
+**MIRSAD** is a shared memory server for AI agents over MCP: one local
+SQLite store that Claude, ChatGPT and any MCP client can all read and write.
+It stores bi-temporal facts and decisions with their reasons, and when two
+agents disagree, a conflict opens for the owner to resolve — a machine's
+version never wins by arriving later.
 
-MIRSAD is shared memory for AI agents: facts and decisions with
-reasons, not transcripts. When two agents record different values
-for the same thing, neither silently overwrites the other — a
-conflict opens, you see both values and why each agent believed
-it, and you make the call. The losing value stays in history,
-marked superseded, so "why did we change this?" always has an
-answer.
+## When you don't need it
 
-**When you need it:** several agents or clients working on the
-same project without a shared repository, decisions made in chat
-that never reach project files, or a long-running project where
-sessions keep re-deciding settled questions. In our own A/B test,
-a decision changed twice across clients with no shared repo
-reached the implementer 5/5 times with MIRSAD and 0/5 without.
+One agent in one well-maintained repository, with rules in AGENTS.md, a
+decision log you actually update, Git and tests. We measured that too:
+MIRSAD caught no extra errors there. With lean instructions it cost about
+3 calls per task — cheap, but still redundant. Use your repo files; they
+are enough.
 
-**When you don't:** one agent in one well-maintained repository,
-with rules in AGENTS.md, a decision log you actually update, Git
-and tests. We measured that too: MIRSAD caught no extra errors
-there. With lean instructions it cost about 3 calls per task —
-cheap, but still redundant. Use your repo files; they are enough.
-
-Cost, measured not promised: lean protocol (one recall, at most
-one write per task) cut MIRSAD calls from 225 to 44 across 15
-test runs, with no worse error detection.
+**When you do need it:** several agents or clients working on the same
+project without a shared repository, decisions made in chat that never
+reach project files, or a long-running project where sessions keep
+re-deciding settled questions.
 
 _One project, three labels: the product is **MIRSAD**; the GitHub
 repository is `Mersad`; the PyPI package and its command are `mirsad-mcp`
 (Python import: `mirsad`). All three names refer to this same project._
-
-**One collective memory for all your assistants.** A memory server built on a temporal knowledge graph that all your assistants, and you yourself, read and write through MCP, so a decision made with one assistant is never lost to the others, and its reasons, evidence and outcomes are never forgotten.
-
 
 ## What is MIRSAD?
 
@@ -169,6 +148,16 @@ Real-world evidence, not a benchmark: in one day of live multi-agent use
 with zero conflicts and zero tool errors, and the database survived the
 server process being killed (integrity check passed on reopen).
 
+### Task-level results (own use)
+
+In our own A/B runs, a decision changed twice across clients with no
+shared repo reached the implementer 5/5 times with MIRSAD and 0/5
+without; in a single well-maintained repo MIRSAD caught no extra errors,
+and lean instructions cut its calls from 225 to 44 across 15 runs. The
+protocol and raw counts are in [docs/ab-test.md](docs/ab-test.md); the
+harness itself is not published, so treat these as an anecdote from our
+use, not a reproducible benchmark.
+
 ## How MIRSAD compares
 
 MIRSAD's niche is not raw recall quality — it is auditability: who wrote a
@@ -246,8 +235,8 @@ Run the local server, then open **http://127.0.0.1:8765/** in your browser: a li
 
 ```bash
 .venv/bin/python demo.py       # 24 engine checks: decisions, time, two-agent conflict, aliases, supersession
-.venv/bin/python test_mcp.py   # real server + official MCP client: one agent writes, another reads
-.venv/bin/python test_graph.py # 13 checks on the live memory map: nodes, edges, stories, change counter
+.venv/bin/python tests/test_mcp.py   # real server + official MCP client: one agent writes, another reads
+.venv/bin/python tests/test_graph.py # 13 checks on the live memory map: nodes, edges, stories, change counter
 .venv/bin/python test_core_fixes.py # 36 checks on 0.3.0 semantics: pending challenger, episode indexing, subject_brief, atomic writes
 # plus other suites: test_hardening.py, test_recall_like.py + test_recall_echo.py (search bounds), test_annotations.py (tool annotations)
 ```
@@ -296,12 +285,9 @@ contribution. Four external contributors have merged work into MIRSAD so far:
 
 Copyright © 2026 Koussay Mehdouani.
 
-You may use, copy, modify, and incorporate MIRSAD's code into other
-projects, and personal trial is expressly allowed — under two conditions
-only: (1) any use in another project must clearly credit **"MIRSAD by
-Koussay Mehdouani"** with a link to this repository, and keep the copyright
-and license notice; using the code without naming the author is prohibited.
-(2) You may not republish or rebrand MIRSAD itself under another name or
-present it as your own product. See [LICENSE](LICENSE) for the full terms.
-Earlier versions already released under the MIT License remain governed by
-that license for those copies only.
+The code is licensed under the [Apache License 2.0](LICENSE), with
+attribution in [NOTICE](NOTICE). The MIRSAD name and branding are
+protected separately — see [TRADEMARK.md](TRADEMARK.md): forks are
+welcome under the license, but may not present themselves as MIRSAD.
+Earlier versions already released under the MIT License remain governed
+by that license for those copies only.

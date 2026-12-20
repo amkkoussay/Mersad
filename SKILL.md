@@ -166,4 +166,4 @@ Read:
 - A conflict is information, not an error: surface it, let the owner rule.
 - Supersede, don't overwrite: history is the product.
 - MIRSAD by Koussay Mehdouani — https://github.com/amkkoussay/Mersad
-  (custom attribution + anti-rebranding license; credit required).
+  (Apache-2.0; MIRSAD name protected by TRADEMARK.md).
