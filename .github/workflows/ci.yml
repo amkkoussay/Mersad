@@ -13,36 +13,15 @@ jobs:
       - name: Set up the project venv (same as the README quickstart)
         run: |
           python -m venv .venv
-          .venv/bin/pip install "mcp[cli]<2"
+          .venv/bin/pip install "mcp[cli]<2" pytest
       - name: Lint (ruff, default ruleset)
         run: |
           .venv/bin/pip install ruff
-          .venv/bin/ruff check mirsad/ demo.py test_graph.py test_mcp.py test_hardening.py test_recall_like.py test_recall_echo.py test_annotations.py test_core_fixes.py test_discovery_namespace.py test_auth_purge.py test_json_export.py test_resolve_owner_only.py test_fact_at.py test_verification.py test_attestations.py test_rule_ledger.py test_health.py test_purge_residue.py test_input_hardening.py test_concurrency.py test_scaling.py test_token_hardening.py test_agent_tokens.py
+          .venv/bin/ruff check mirsad/ demo.py tests/
       - run: .venv/bin/python demo.py
-      - run: .venv/bin/python test_graph.py
-      - run: .venv/bin/python test_mcp.py
+      - run: .venv/bin/python -m pytest -q
         env:
           NO_PROXY: 127.0.0.1,localhost
-      - run: .venv/bin/python test_hardening.py
-      - run: .venv/bin/python test_recall_like.py
-      - run: .venv/bin/python test_recall_echo.py
-      - run: .venv/bin/python test_annotations.py
-      - run: .venv/bin/python test_core_fixes.py
-      - run: .venv/bin/python test_discovery_namespace.py
-      - run: .venv/bin/python test_json_export.py
-      - run: .venv/bin/python test_auth_purge.py
-      - run: .venv/bin/python test_resolve_owner_only.py
-      - run: .venv/bin/python test_fact_at.py
-      - run: .venv/bin/python test_verification.py
-      - run: .venv/bin/python test_attestations.py
-      - run: .venv/bin/python test_rule_ledger.py
-      - run: .venv/bin/python test_health.py
-      - run: .venv/bin/python test_purge_residue.py
-      - run: .venv/bin/python test_input_hardening.py
-      - run: .venv/bin/python test_concurrency.py
-      - run: .venv/bin/python test_scaling.py
-      - run: .venv/bin/python test_token_hardening.py
-      - run: .venv/bin/python test_agent_tokens.py
 
   package:
     runs-on: ubuntu-latest
