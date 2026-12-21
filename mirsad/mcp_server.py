@@ -204,11 +204,19 @@ def _namespaces() -> tuple[str, ...] | None:
     return identity.namespaces if identity else None
 
 
+def _ns_match(norm: str, ns: str) -> bool:
+    """True when a normalized name equals `ns` or lives under it
+    separated by ':' or '/' (never a bare prefix collision like
+    'project-x2' matching 'project-x')."""
+    return (norm == ns or norm.startswith(ns + ":")
+            or norm.startswith(ns + "/"))
+
+
 def _ns_allowed(subject: str | None) -> bool:
     """Server-side namespace confinement: a scoped seat may touch
     only subjects whose canonical name (aliases resolved, so an
-    alias cannot smuggle in an entity from another project) starts
-    with one of its namespace prefixes. Unscoped = everything."""
+    alias cannot smuggle in an entity from another project) sits
+    inside one of its namespace prefixes. Unscoped = everything."""
     namespaces = _namespaces()
     if namespaces is None:
         return True
@@ -216,9 +224,7 @@ def _ns_allowed(subject: str | None) -> bool:
         return False
     canonical = m.resolve_subject(subject) or subject
     norm = m._norm(canonical)
-    return any(norm == ns or norm.startswith(ns + ":")
-               or norm.startswith(ns + "/") or norm.startswith(ns)
-               for ns in namespaces)
+    return any(_ns_match(norm, ns) for ns in namespaces)
 
 
 def _require_ns(subject: str, what: str = "subject") -> None:
@@ -738,6 +744,11 @@ def record_decision(
             "namespace-scoped seat must link the decision to "
             "entities inside its namespace(s) "
             f"{', '.join(_namespaces() or ())}")
+    if _namespaces() is not None and supersedes is not None \
+            and not _decision_ns_ok(m.decision_entities(supersedes)):
+        raise PermissionError(
+            "superseded decision is outside the seat namespace(s) "
+            f"{', '.join(_namespaces() or ())}")
     did = m.record_decision(title, made_by=agent, description=description,
                             reasons=reasons, evidence=evidence,
                             alternatives_rejected=alternatives_rejected,
@@ -870,30 +881,44 @@ def recall(
         return m.recall(query, limit=limit, compact=compact,
                         subject_prefix=subject_prefix)
     # Scoped seat: recall runs once per allowed namespace and the
-    # results merge; a caller prefix outside them sees nothing.
-    prefixes = [ns for ns in namespaces
-                if not subject_prefix
-                or m._norm(subject_prefix).startswith(ns)
-                or ns.startswith(m._norm(subject_prefix))]
+    # results merge; a caller prefix never widens an allowed namespace
+    # (shorter prefixes clamp to `ns`, sibling/outside prefixes match
+    # nothing) and merged items are boundary-checked against the seat's
+    # namespaces because core.recall uses a raw substr prefix match.
+    norm_req = m._norm(subject_prefix) if subject_prefix else ""
+    effective_prefixes: list[tuple[str, str]] = []
+    for ns in namespaces:
+        if not norm_req or ns.startswith(norm_req):
+            effective_prefixes.append((ns, ns))
+        elif _ns_match(norm_req, ns):
+            effective_prefixes.append((ns, subject_prefix))
     merged = {"query": query, "text_hits": [], "facts": [],
               "decisions": [], "conflicts": []}
     seen_facts, seen_decisions = set(), set()
-    for ns in prefixes:
+    for ns, eff in effective_prefixes:
         part = m.recall(query, limit=limit, compact=compact,
-                        subject_prefix=subject_prefix or ns)
+                        subject_prefix=eff)
         for hit in part.get("text_hits", []):
-            if hit not in merged["text_hits"]:
+            title_norm = m._norm(hit.get("title", ""))
+            if (hit.get("kind") == "fact"
+                    and (title_norm.startswith(ns + ":")
+                         or title_norm.startswith(ns + "/")
+                         or title_norm.startswith(ns + " "))
+                    and hit not in merged["text_hits"]):
                 merged["text_hits"].append(hit)
         for fact in part.get("facts", []):
-            if fact.get("id") not in seen_facts:
+            if (_ns_allowed(fact.get("subject"))
+                    and fact.get("id") not in seen_facts):
                 seen_facts.add(fact.get("id"))
                 merged["facts"].append(fact)
         for dec in part.get("decisions", []):
-            if dec.get("id") not in seen_decisions:
+            if (_decision_ns_ok(dec.get("entities"))
+                    and dec.get("id") not in seen_decisions):
                 seen_decisions.add(dec.get("id"))
                 merged["decisions"].append(dec)
         for conf in part.get("conflicts", []):
-            if conf not in merged["conflicts"]:
+            if (_ns_allowed(conf.get("subject"))
+                    and conf not in merged["conflicts"]):
                 merged["conflicts"].append(conf)
     return merged
 

@@ -183,7 +183,7 @@ several independent agents write to.
 - **Entities:** people, projects, files, concepts.
 - **Facts:** (entity, relation, value) with four times: when it became true in the world, when it stopped, when it was recorded, when it was invalidated — so you can ask "what is true now?" and "what was true then?".
 - **Decisions:** the complete unit above, with states proposed/accepted/rejected/superseded.
-- **Episodes:** the raw source text for every record — never deleted (provenance).
+- **Episodes:** optional raw source text (provenance), created for facts when `source_ref` or `episode` is provided and for decisions only when `episode` is provided via the Python API (the MCP `remember_fact` and `record_decision` tools do not take an `episode` parameter) — kept unless erased by owner-only `purge`.
 - **Conflicts:** disagreements between agents awaiting your ruling, and your ruling itself is stored.
 
 Visually, all of the above are tables in one SQLite file:

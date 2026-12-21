@@ -92,11 +92,13 @@ def _run():
     S.m = Mirsad(os.path.join(tmp, "server.db"))
     S.m.remember_fact("project-x:api", "deadline", "friday",
                       source_agent="owner")
+    S.m.remember_fact("project-x2:api", "deadline", "tuesday",
+                      source_agent="owner")
     secret = S.m.remember_fact("project-y:api", "deadline", "monday",
                                source_agent="owner")
-    S.m.record_decision("Use Redis for project-y cache",
-                        made_by="owner",
-                        entities=["project-y:api"])
+    y_dec_id = S.m.record_decision("Use Redis for project-y cache",
+                                   made_by="owner",
+                                   entities=["project-y:api"])
     S.m.record_decision("Use Redis for project-x cache",
                         made_by="owner",
                         entities=["project-x:api"])
@@ -126,6 +128,8 @@ def _run():
           == "friday")
     check("scoped read outside namespace returns None",
           S.current_fact("project-y:api", "deadline") is None)
+    check("scoped read sibling-prefix namespace returns None",
+          S.current_fact("project-x2:api", "deadline") is None)
     check("scoped timeline outside namespace empty",
           S.timeline("project-y:api")["facts"] == [])
     check("scoped brief outside namespace not found",
@@ -138,16 +142,35 @@ def _run():
     check("scoped write outside namespace rejected",
           raises(S.remember_fact, "project-y:api", "owner", "x",
                  agent="scoped") is not None)
+    check("scoped write sibling-prefix namespace rejected",
+          raises(S.remember_fact, "project-x2:api", "owner", "x",
+                 agent="scoped") is not None)
     check("scoped attest outside namespace rejected",
           raises(S.attest_fact, secret["fact_id"], "scoped",
                  "verified") is not None)
     check("scoped decision without in-namespace entity rejected",
           raises(S.record_decision, "Sneaky", agent="scoped")
           is not None)
+    scoped_dec = S.record_decision(
+        "Scoped choice", agent="scoped",
+        entities=["project-x:api"])
     check("scoped decision in namespace works",
-          "decision_id" in S.record_decision(
-              "Scoped choice", agent="scoped",
-              entities=["project-x:api"]))
+          "decision_id" in scoped_dec)
+    sup_err = raises(S.record_decision, "Cross-ns override",
+                     agent="scoped", entities=["project-x:api"],
+                     supersedes=y_dec_id)
+    check("scoped decision cannot supersede outside namespace",
+          isinstance(sup_err, PermissionError)
+          and S.m.get_decision(y_dec_id)["status"] == "accepted",
+          f"err={sup_err!r}, status={S.m.get_decision(y_dec_id)['status']}")
+    sup_own = S.record_decision(
+        "Scoped replacement", agent="scoped",
+        entities=["project-x:api"],
+        supersedes=scoped_dec["decision_id"])
+    check("scoped decision can supersede inside namespace",
+          "decision_id" in sup_own
+          and S.m.get_decision(scoped_dec["decision_id"])["status"]
+          == "superseded")
     why = S.why("Redis cache")["decisions"]
     check("scoped why hides other project decisions",
           why and all("project-x" in e for d in why
@@ -156,9 +179,34 @@ def _run():
     subjects = {f["subject"] for f in rec["facts"]}
     check("scoped recall only own namespace",
           subjects == {"project-x:api"}, str(subjects))
+    rec_short = S.recall("deadline", subject_prefix="p")
+    short_subjects = {f["subject"] for f in rec_short["facts"]}
+    check("scoped recall short subject_prefix cannot escape",
+          short_subjects == {"project-x:api"}
+          and all(h["title"].startswith("project-x:api ")
+                  for h in rec_short["text_hits"]),
+          str(rec_short))
+    rec_mid = S.recall("deadline", subject_prefix="project-")
+    mid_subjects = {f["subject"] for f in rec_mid["facts"]}
+    check("scoped recall partial subject_prefix cannot escape",
+          mid_subjects == {"project-x:api"}, str(mid_subjects))
+    rec_in = S.recall("deadline", subject_prefix="project-x:api")
+    check("scoped recall narrower in-namespace prefix works",
+          {f["subject"] for f in rec_in["facts"]} == {"project-x:api"},
+          str(rec_in))
+    rec_sib = S.recall("deadline", subject_prefix="project-x2")
+    check("scoped recall sibling prefix returns empty",
+          rec_sib["facts"] == [] and rec_sib["text_hits"] == []
+          and rec_sib["decisions"] == [] and rec_sib["conflicts"] == [],
+          str(rec_sib))
+    rec_other = S.recall("deadline", subject_prefix="project-y")
+    check("scoped recall outside prefix returns empty",
+          rec_other["facts"] == [] and rec_other["text_hits"] == []
+          and rec_other["decisions"] == [] and rec_other["conflicts"] == [],
+          str(rec_other))
     listed = {x["subject"] for x in S.list_subjects("")["subjects"]}
     check("scoped list_subjects only own namespace",
-          listed and all(x.startswith("project-x") for x in listed),
+          listed == {"project-x:api"},
           str(listed))
     check("scoped stats does not leak global agents",
           "agents" not in S.memory_stats())
