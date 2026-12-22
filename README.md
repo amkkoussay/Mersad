@@ -89,22 +89,44 @@ they can read and write: Claude, ChatGPT, or any MCP client.
 
 mcp-name: io.github.amkkoussay/mersad
 
-Install from PyPI: `pip install mirsad-mcp` — then point your MCP client
-at the `mirsad-mcp` command (stdio by default; set
-`MIRSAD_TRANSPORT=streamable-http` to serve HTTP instead).
+### Quickstart (about a minute, stdio)
 
-### Quickstart
+No clone, no virtualenv, no server to babysit. Point your MCP client
+(Claude Desktop, Cline, Cursor, …) at the published package over stdio:
 
-```bash
-git clone https://github.com/amkkoussay/Mersad.git
-cd Mersad
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-MIRSAD_TRANSPORT=streamable-http MIRSAD_DB=~/mirsad.db .venv/bin/python -m mirsad.mcp_server
-# MCP endpoint: http://127.0.0.1:8765/mcp  ·  Live graph: http://127.0.0.1:8765/
+```json
+{
+  "mcpServers": {
+    "mirsad": {
+      "command": "uvx",
+      "args": ["mirsad-mcp"],
+      "env": { "MIRSAD_DB": "~/mirsad.db" }
+    }
+  }
+}
 ```
 
-Then add `http://127.0.0.1:8765/mcp` as a custom MCP connector in your
-assistant of choice, and it shares this memory with every other client.
+No `uvx`? `pip install mirsad-mcp` instead, then use `"command":
+"mirsad-mcp"` with no args. stdio is the default transport;
+`MIRSAD_DB` is the one SQLite file every client shares (default
+`~/mirsad.db`) — point several clients at the same file and they share
+one memory.
+
+Verify it worked: call `memory_stats` (a fresh install answers with an
+empty memory), store one fact with `remember_fact`, and find it again
+with `recall`. That first successful remember/recall round-trip is the
+whole setup.
+
+> **Using a phone app (Claude / ChatGPT)?** Those connect from the
+> provider's cloud, so stdio and `localhost` cannot reach them — they
+> need the server on a **public HTTPS URL**. That is the advanced HTTP
+> setup below ([Advanced: source checkout + HTTP](#advanced-source-checkout--http)
+> and [Connecting apps](#connecting-apps--the-truth-as-we-verified-it-november-2026));
+> start there instead of the stdio config above.
+
+Note: `uvx`/`pip` install the published PyPI release. The `main` branch
+may carry newer tools that are not in that release yet — check
+`version_info` / the exposed tool list on your connection.
 
 ## Why it exists (what we found reviewing the major systems)
 
@@ -199,14 +221,22 @@ flowchart LR
     A -->|"recall - why - timeline"| S
 ```
 
-## Running
+## Advanced: source checkout + HTTP
+
+You only need this path to run unreleased `main`, serve HTTP (the live
+graph viewer, or a public HTTPS URL for phone apps — see
+[Connecting apps](#connecting-apps--the-truth-as-we-verified-it-november-2026)),
+or use the owner CLI. For everyday local use, the stdio quickstart
+above is enough.
 
 ```bash
+git clone https://github.com/amkkoussay/Mersad.git
 cd Mersad
-python3 -m venv .venv && .venv/bin/pip install "mcp[cli]<2"
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 # MCP server over HTTP (for connectors) - port 8765 by default
 MIRSAD_TRANSPORT=streamable-http MIRSAD_DB=~/mirsad.db .venv/bin/python -m mirsad.mcp_server
+# MCP endpoint: http://127.0.0.1:8765/mcp  ·  Live graph: http://127.0.0.1:8765/
 
 # Or via the command line
 .venv/bin/python -m mirsad.cli --db ~/mirsad.db fact "Project" cache_backend Redis --agent agent-a --verification verified
@@ -218,7 +248,29 @@ MIRSAD_TRANSPORT=streamable-http MIRSAD_DB=~/mirsad.db .venv/bin/python -m mirsa
 .venv/bin/python -m mirsad.cli --db ~/mirsad.db resolve 3 --winner challenger --resolution "Owner ruling: B is correct"  # owner only: apply a ruling
 ```
 
-The nineteen MCP tools: `remember_fact`, `attest_fact`, `current_fact`, `fact_at`, `timeline`, `subject_brief`, `record_decision`, `record_outcome`, `add_alias`, `why`, `recall`, `list_subjects`, `fact_provenance`, `open_conflicts`, `record_rule_outcome`, `rule_health`, `challenge_rule`, `memory_stats`, `version_info`.
+### Tools: core first, advanced when you need them
+
+Nineteen MCP tools on `main` (the published PyPI release may expose
+fewer — see the quickstart note). Start with the core set; everything
+else is there when a workflow actually needs it.
+
+**Core** — the everyday loop:
+
+- `remember_fact` — store a fact
+- `recall` — keyword + structural search over facts and decisions
+  (not semantic/embedding search)
+- `current_fact` — the current value of a subject/predicate
+- `record_decision` — a decision with its reasons and rejected alternatives
+- `why` — the decision chain behind a choice
+- `open_conflicts` — disagreements waiting for the owner's ruling
+- `memory_stats` — counts and participating seats
+
+**Advanced** — history, provenance, rules, and bookkeeping:
+
+- `attest_fact`, `fact_at`, `timeline`, `subject_brief`,
+  `record_outcome`, `add_alias`, `list_subjects`, `fact_provenance`,
+  `record_rule_outcome`, `rule_health`, `challenge_rule`,
+  `version_info`
 
 `remember_fact` accepts `verification` (`verified` / `hypothesis` /
 `unmarked`, default `unmarked`); the CLI mirrors it as
