@@ -37,7 +37,9 @@ from .agent_tokens import (SCOPE_RANK, hash_token, parse_agent_tokens,
 from .core import Mirsad, parse_ts
 from .viewer import render_viewer
 
-DB_PATH = os.environ.get("MIRSAD_DB", os.path.expanduser("~/mirsad.db"))
+# Expand "~" in the env value too: the quickstart JSON passes
+# MIRSAD_DB=~/mirsad.db, and sqlite cannot open the literal "~" path.
+DB_PATH = os.path.expanduser(os.environ.get("MIRSAD_DB", "~/mirsad.db"))
 m = Mirsad(DB_PATH)
 # Bind loopback by default: these tools read and write the user's whole
 # memory, so listening on every interface would hand the memory to
