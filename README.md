@@ -43,7 +43,7 @@ reach project files, or a long-running project where sessions keep
 re-deciding settled questions.
 
 _One project, three labels: the product is **MIRSAD**; the GitHub
-repository is `Mersad`; the PyPI package and its command are `mirsad-mcp`
+repository is `Mirsad`; the PyPI package and its command are `mirsad-mcp`
 (Python import: `mirsad`). All three names refer to this same project._
 
 ## What is MIRSAD?
@@ -105,6 +105,20 @@ No clone, no virtualenv, no server to babysit. Point your MCP client
   }
 }
 ```
+
+Where that JSON goes depends on the client:
+
+- **Claude Desktop:** `claude_desktop_config.json` — macOS:
+  `~/Library/Application Support/Claude/`, Windows: `%APPDATA%\Claude\`
+  (Settings → Developer → Edit Config opens it).
+- **Cursor:** `~/.cursor/mcp.json` for all projects, or `.cursor/mcp.json`
+  inside one project.
+- **Cline:** the MCP Servers panel in VS Code → **Configure MCP Servers**
+  (edits `cline_mcp_settings.json`).
+
+Then **restart the client** (quit and reopen it; in Cursor/Cline,
+reloading the window also works) — MCP servers are only picked up at
+startup, so the tools will not appear until you do.
 
 No `uvx`? `pip install mirsad-mcp` instead, then use `"command":
 "mirsad-mcp"` with no args. stdio is the default transport;
@@ -230,8 +244,8 @@ or use the owner CLI. For everyday local use, the stdio quickstart
 above is enough.
 
 ```bash
-git clone https://github.com/amkkoussay/Mersad.git
-cd Mersad
+git clone https://github.com/amkkoussay/Mirsad.git
+cd Mirsad
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 # MCP server over HTTP (for connectors) - port 8765 by default
