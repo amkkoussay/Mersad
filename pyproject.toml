@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries",
     "License :: OSI Approved :: Apache Software License",
 ]
-dependencies = ["mcp[cli]<2"]
+dependencies = ["mcp[cli]<3"]
 
 [project.urls]
 Homepage = "https://github.com/amkkoussay/Mersad"
