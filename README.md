@@ -23,11 +23,19 @@
 
 ## What it is
 
-**MIRSAD** is a shared memory server for AI agents over MCP: one local
-SQLite store that Claude, ChatGPT and any MCP client can all read and write.
-It stores bi-temporal facts and decisions with their reasons, and when two
-agents disagree, a conflict opens for the owner to resolve — a machine's
-version never wins by arriving later.
+Imagine you have two AI assistants. You tell the first one something
+important today. Tomorrow you ask the second one, and it knows nothing.
+Or worse: the first says "the price is 10", the second says "the price
+is 12" — and nobody tells you they disagree.
+
+**MIRSAD is one shared notebook for all your AI assistants.** They all
+read from it and write in it, so a decision you make with one assistant
+is not lost to the others. And if two assistants disagree, MIRSAD does
+not pick a winner by itself — it shows you both answers and **you**
+decide which one is right.
+
+That is the whole idea. The technical details are below, for people who
+want them.
 
 ## When you don't need it
 
@@ -48,10 +56,11 @@ repository is `Mirsad`; the PyPI package and its command are `mirsad-mcp`
 
 ## What is MIRSAD?
 
-MIRSAD is a **shared memory server for AI agents**, built on the
-Model Context Protocol (MCP). Instead of every assistant keeping its own
-private, forgetful memory, MIRSAD gives all of them **one collective memory**
-they can read and write: Claude, ChatGPT, or any MCP client.
+In technical words: MIRSAD is a **shared memory server for AI agents**,
+built on the Model Context Protocol (MCP) — the standard way AI apps
+connect to outside tools. Instead of every assistant keeping its own
+private, forgetful memory, MIRSAD gives all of them **one collective
+memory** they can read and write: Claude, ChatGPT, or any MCP client.
 
 ### Features
 
